@@ -1242,7 +1242,7 @@ function AppContent() {
       )}
 
       {/* 3. SIDEBAR DESKTOP */}
-      <div className="w-64 bg-slate-900 text-white flex-col hidden md:flex print:hidden flex-shrink-0">
+      <div className="w-64 bg-slate-900 text-white flex-col hidden md:flex md:sticky md:top-0 md:h-screen print:hidden flex-shrink-0">
         <div className="p-6 flex items-center space-x-3 border-b border-slate-800">
           <Fingerprint className="text-blue-400" size={28} />
           <span className="font-bold text-xl">AdminKos</span>
@@ -1261,8 +1261,8 @@ function AppContent() {
             );
           })}
         </nav>
-        <div className="p-4 border-t border-slate-800">
-          <button onClick={logout} className="w-full flex items-center p-3 text-red-400 hover:bg-red-600 hover:text-white rounded-lg transition cursor-pointer">
+        <div className="p-4 border-t border-slate-800 mt-auto bg-slate-900">
+          <button onClick={logout} className="w-full flex items-center p-3 text-red-400 hover:bg-red-600 hover:text-white rounded-lg transition cursor-pointer font-bold">
             <LogOut size={18} className="mr-3" /> Keluar
           </button>
         </div>
@@ -2705,29 +2705,47 @@ function AppContent() {
 
         {/* VIEW: LOG PINTU */}
         {view === 'admin_logs' && (
-          <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200 overflow-x-auto">
+          <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-4 gap-3">
-              <h3 className="font-bold text-base sm:text-lg flex items-center">
-                <FileText className="mr-2 text-blue-600"/> Log Akses Pintu (Fingerprint)
-              </h3>
+              <div>
+                <h3 className="font-bold text-base sm:text-lg flex items-center">
+                  <FileText className="mr-2 text-blue-600"/> Log Akses Pintu (Fingerprint)
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Menampilkan {safeLogs.length} catatan aktivitas sistem & akses pintu
+                </p>
+              </div>
               <button onClick={handleClearLogs} className="bg-red-50 text-red-600 border border-red-200 px-3 py-1.5 rounded-xl text-xs font-bold hover:bg-red-100 flex items-center shadow-xs cursor-pointer">
                 <Trash2 size={13} className="mr-1"/> Kosongkan Log
               </button>
             </div>
-            <table className="w-full text-left text-xs whitespace-nowrap">
-              <thead className="bg-slate-100 border-b">
-                <tr><th className="p-3">Waktu</th><th className="p-3">User</th><th className="p-3">Pesan Sistem</th></tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {safeLogs.map(l => (
-                  <tr key={l.id} className="hover:bg-slate-50">
-                    <td className="p-3 whitespace-nowrap text-slate-500">{new Date(l.timestamp).toLocaleString()}</td>
-                    <td className="p-3 font-bold text-slate-800">{safeUsers.find(u => u.id === l.user_id)?.name || 'Unknown'}</td>
-                    <td className="p-3 text-slate-600">{l.action}</td>
+            <div className="max-h-[420px] sm:max-h-[480px] overflow-y-auto overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full text-left text-xs whitespace-nowrap">
+                <thead className="bg-slate-100 border-b border-slate-200 sticky top-0 z-10 shadow-2xs">
+                  <tr>
+                    <th className="p-3 text-slate-700 font-bold">Waktu</th>
+                    <th className="p-3 text-slate-700 font-bold">User</th>
+                    <th className="p-3 text-slate-700 font-bold">Pesan Sistem</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {safeLogs.map(l => (
+                    <tr key={l.id} className="hover:bg-slate-50">
+                      <td className="p-3 whitespace-nowrap text-slate-500">{new Date(l.timestamp).toLocaleString()}</td>
+                      <td className="p-3 font-bold text-slate-800">{safeUsers.find(u => u.id === l.user_id)?.name || 'Unknown'}</td>
+                      <td className="p-3 text-slate-600">{l.action}</td>
+                    </tr>
+                  ))}
+                  {safeLogs.length === 0 && (
+                    <tr>
+                      <td colSpan={3} className="p-8 text-center text-slate-400">
+                        Belum ada catatan log aktivitas yang tersimpan.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
