@@ -1,5 +1,6 @@
 import { sql } from '@vercel/postgres';
 
+// Fungsi pembantu mengirim pesan ke WhatsApp API Gateway (Fonnte)
 async function sendFonnteMessage(token, targetPhone, messageText) {
   const cleanPhone = targetPhone.toString().replace(/\D/g, '');
   const response = await fetch('https://api.fonnte.com/send', {
@@ -17,16 +18,17 @@ async function sendFonnteMessage(token, targetPhone, messageText) {
   return await response.json();
 }
 
+// Jeda waktu aman antar pengiriman agar nomor WhatsApp terhindar dari blokir spam
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export default async function handler(req, res) {
-  // Hanya izinkan metode GET (sesuai standar Vercel Cron)
+  // Hanya izinkan metode GET sesuai standar Vercel Cron Jobs
   if (req.method !== 'GET') {
     return res.status(405).json({ message: 'Method tidak diizinkan. Gunakan GET.' });
   }
 
   try {
-    // 1. Ambil Token Fonnte dari database
+    // 1. Ambil Token Fonnte dari tabel settings
     const settingRes = await sql`SELECT key_value FROM settings WHERE key_name = 'fonnte_token'`;
     const fonnteToken = settingRes.rows[0]?.key_value;
 
@@ -38,33 +40,14 @@ export default async function handler(req, res) {
       });
     }
 
-    // 2. Dapatkan tanggal hari ini dalam Waktu Indonesia Barat (WIB / UTC+7)
+    // 2. Dapatkan tanggal hari ini dalam zona Waktu Indonesia Barat (WIB / UTC+7)
     const nowWIB = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
-    const currentDay = nowWIB.getDate();
-    const currentMonthName = nowWIB.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
+    const todayWIB = new Date(nowWIB.getFullYear(), nowWIB.getMonth(), nowWIB.getDate());
 
-    // Mode Uji Coba: jika dibuka dengan parameter ?force=true, abaikan pengecekan tanggal
+    // Mode Uji Coba Paksa: jika diakses dengan parameter ?force=true, kirim ke semua tagihan pending
     const isForceRun = req.query.force === 'true';
 
-    const isReminderDay = [22, 24, 25].includes(currentDay);
-
-    if (!isReminderDay && !isForceRun) {
-      return res.status(200).json({
-        success: true,
-        message: `Hari ini tanggal ${currentDay} WIB (bukan jadwal pengingat H-3, H-1, atau hari H tanggal 25). Cron selesai tanpa pengiriman.`
-      });
-    }
-
-    // Menentukan sub-header pesan berdasarkan jarak hari
-    let urgencyHeader = '⏰ *PENGINGAT JATUH TEMPO SEWA - ADIBJAYAKOS*';
-    if (currentDay === 22) {
-      urgencyHeader = '⏰ *PENGINGAT AWAL (H-3 JATUH TEMPO) - ADIBJAYAKOS*';
-    } else if (currentDay === 24) {
-      urgencyHeader = '⚠️ *PENGINGAT PENTING (BESOK JATUH TEMPO) - ADIBJAYAKOS*';
-    } else if (currentDay === 25) {
-      urgencyHeader = '🚨 *PENGINGAT HARI TERAKHIR (JATUH TEMPO HARI INI) - ADIBJAYAKOS*';
-    }
-
+    // 3. Ambil seluruh tagihan yang masih berstatus 'pending'
     const pendingBillsRes = await sql`
       SELECT 
         b.id, 
@@ -87,7 +70,7 @@ export default async function handler(req, res) {
     if (pendingBills.length === 0) {
       return res.status(200).json({
         success: true,
-        message: 'Tidak ada tagihan yang berstatus pending (semua anak kos lunas!).'
+        message: 'Tidak ada tagihan yang berstatus pending (semua penghuni lunas!).'
       });
     }
 
@@ -102,6 +85,34 @@ export default async function handler(req, res) {
         continue;
       }
 
+      // Hitung selisih hari antara tanggal jatuh tempo unik penghuni dengan hari ini (WIB)
+      const rawDue = bill.due_date ? new Date(bill.due_date) : todayWIB;
+      const dueDateOnly = new Date(rawDue.getUTCFullYear(), rawDue.getUTCMonth(), rawDue.getUTCDate());
+      const diffDays = Math.round((dueDateOnly.getTime() - todayWIB.getTime()) / (1000 * 60 * 60 * 24));
+
+      // Kirim pengingat otomatis tepat pada H-3, H-1, Hari H (0), atau jika sudah lewat jatuh tempo (< 0)
+      const shouldSend = isForceRun || [3, 1, 0].includes(diffDays) || diffDays < 0;
+      if (!shouldSend) {
+        continue;
+      }
+
+      let urgencyHeader = '⏰ *PENGINGAT JATUH TEMPO SEWA - ADIBJAYAKOS*';
+      if (diffDays === 3) {
+        urgencyHeader = '⏰ *PENGINGAT AWAL (H-3 JATUH TEMPO) - ADIBJAYAKOS*';
+      } else if (diffDays === 1) {
+        urgencyHeader = '⚠️ *PENGINGAT PENTING (BESOK JATUH TEMPO) - ADIBJAYAKOS*';
+      } else if (diffDays === 0) {
+        urgencyHeader = '🚨 *PENGINGAT HARI TERAKHIR (JATUH TEMPO HARI INI) - ADIBJAYAKOS*';
+      } else if (diffDays < 0) {
+        urgencyHeader = '🚨 *PEMBERITAHUAN TAGIHAN JATUH TEMPO - ADIBJAYAKOS*';
+      }
+
+      const dueFormatted = dueDateOnly.toLocaleDateString('id-ID', {
+        day: '2-digit',
+        month: 'long',
+        year: 'numeric'
+      });
+
       const reminderMessage = 
 `${urgencyHeader}
 
@@ -109,7 +120,7 @@ Halo Kak *${bill.name}*,
 Semoga hari Anda menyenangkan! Ini adalah pengingat otomatis bahwa masa sewa kamar kos Anda akan/telah jatuh tempo:
 
 🏠 *Kamar:* Kamar ${bill.room_number || '-'}
-📅 *Batas Pembayaran:* 25 ${currentMonthName}
+📅 *Batas Pembayaran:* ${dueFormatted}
 💰 *Total Tagihan:* Rp ${Number(bill.nominal).toLocaleString('id-ID')}
 📄 *Invoice:* ${bill.ref_id}
 
@@ -122,17 +133,16 @@ Salam hangat,
 *ADIB JAYAKOS*`;
 
       try {
-        const sendResult = await sendFonnteMessage(fonnteToken, bill.phone, reminderMessage);
+        await sendFonnteMessage(fonnteToken, bill.phone, reminderMessage);
         
         await sql`
           INSERT INTO logs (user_id, action) 
-          VALUES (${bill.user_id || 0}, ${'Cron Otomatis: WA Pengingat terkirim ke ' + bill.name + ' (' + bill.phone + ')'})
+          VALUES (${bill.user_id || 0}, ${'Cron Otomatis: WA Pengingat terkirim ke ' + bill.name + ' (' + bill.phone + ') - JT: ' + dueFormatted})
         `;
 
         sentCount++;
-        sendLogs.push(`Sukses kirim ke ${bill.name} (${bill.phone})`);
+        sendLogs.push(`Sukses kirim ke ${bill.name} (${bill.phone}) - JT: ${dueFormatted}`);
 
-        // Beri jeda 1.5 detik antar pesan agar nomor WhatsApp tidak dianggap spam oleh server Fonnte
         await sleep(1500);
       } catch (err) {
         failedCount++;

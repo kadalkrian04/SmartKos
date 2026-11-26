@@ -1,6 +1,22 @@
 import { sql } from '@vercel/postgres';
 import axios from 'axios';
 
+const INDO_MONTHS = [
+  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+];
+
+function formatIndoMonthYear(dateVal) {
+  const d = new Date(dateVal);
+  return `${INDO_MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
+function formatIndoFullDate(dateVal) {
+  const d = new Date(dateVal);
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${day} ${INDO_MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
 export default async function handler(req, res) {
   const action = req.query.action || (
     req.url.includes('callback') ? 'callback' : 
@@ -16,7 +32,7 @@ export default async function handler(req, res) {
       }
       const payloadString = JSON.stringify(payload || {});
 
-      // Deteksi channel / metode pembayaran yang dipakai pembeli (misal: GoPay, ShopeePay, DANA, OVO, Bank)
+      // Deteksi channel / metode pembayaran yang dipakai pembeli
       let rawMethod = 
         payload.issuer || 
         payload.brand || 
@@ -62,7 +78,6 @@ export default async function handler(req, res) {
       const pLower = payloadString.toLowerCase();
       const isSuccess = pLower.includes('success') || pLower.includes('sukses') || pLower.includes('paid') || pLower.includes('settlement') || payload.status === '1' || payload.status === 1 || payload.status === 'dibayar';
 
-      // Ekstrak ref_id dari berbagai kemungkinan struktur payload webhook TokoPay
       const ref_id = payload.ref_id || payload.reff_id || payload.trx_id || payload.reference || (payload.data && (payload.data.ref_id || payload.data.reff_id)) || req.query.ref_id || '';
 
       if (ref_id && isSuccess) {
@@ -70,42 +85,87 @@ export default async function handler(req, res) {
           UPDATE bills 
           SET status = 'lunas', payment_method = ${detectedMethod} 
           WHERE ref_id = ${ref_id} 
-          RETURNING user_id, nominal
+          RETURNING id, user_id, nominal, due_date, month
         `;
-        if (updateBill.rows.length > 0) {
-          const userId = updateBill.rows[0].user_id;
-          const billNominal = updateBill.rows[0].nominal;
 
+        if (updateBill.rows.length > 0) {
+          const paidBill = updateBill.rows[0];
+          const userId = paidBill.user_id;
+          const billNominal = paidBill.nominal;
+
+          // Jatuh tempo mengikuti tanggal saat membayar (+1 bulan dari hari ini WIB)
+          // Contoh: Bayar tanggal 20 -> Jatuh tempo tanggal 20 bulan depan
+          const nextCycleRes = await sql`
+            SELECT ((NOW() AT TIME ZONE 'Asia/Jakarta')::date + INTERVAL '1 month')::date AS next_due_date
+          `;
+          const nextDueDate = nextCycleRes.rows[0].next_due_date;
+          const nextMonthLabel = formatIndoMonthYear(nextDueDate);
+          const nextDueDateFormatted = formatIndoFullDate(nextDueDate);
+
+          // Aktifkan akses kamar & sidik jari hingga jatuh tempo bulan depan
           await sql`
             UPDATE users 
             SET is_fingerprint_active = true, 
-                active_until = (DATE_TRUNC('month', CURRENT_DATE) + INTERVAL '1 month' + INTERVAL '24 days')::DATE 
+                active_until = ${nextDueDate}
             WHERE id = ${userId}
           `;
           await sql`INSERT INTO logs (user_id, action) VALUES (${userId}, ${'Pembayaran Lunas via ' + detectedMethod + ': ' + ref_id})`;
 
+          // Ambil data penghuni & tarif kamar untuk tagihan bulan depan
+          const userQuery = await sql`
+            SELECT u.name, u.phone, u.room_id, r.number AS room_number, r.price AS room_price
+            FROM users u
+            LEFT JOIN rooms r ON (u.room_id = r.id OR u.room_id::text = r.number::text)
+            WHERE u.id = ${userId}
+          `;
+          const tenant = userQuery.rows[0];
+
+          // Buat otomatis tagihan bulan depan di database dengan jatuh tempo mengikuti tanggal bayar
+          let nextBillData = null;
+          if (tenant && tenant.room_id) {
+            const existingPending = await sql`
+              SELECT id, nominal, month, due_date, ref_id 
+              FROM bills 
+              WHERE user_id = ${userId} AND status = 'pending' 
+              ORDER BY id DESC LIMIT 1
+            `;
+
+            if (existingPending.rows.length > 0) {
+              const updatedPending = await sql`
+                UPDATE bills
+                SET due_date = ${nextDueDate}, month = ${nextMonthLabel}
+                WHERE id = ${existingPending.rows[0].id}
+                RETURNING id, nominal, month, due_date, ref_id
+              `;
+              nextBillData = updatedPending.rows[0];
+            } else {
+              const nextNominal = tenant.room_price || billNominal;
+              const nextRefId = `ADIBKOS-${userId}-${Math.floor(Date.now() / 1000) + 1}`;
+              const insertNextBill = await sql`
+                INSERT INTO bills (user_id, nominal, month, due_date, ref_id, payment_method, status)
+                VALUES (${userId}, ${nextNominal}, ${nextMonthLabel}, ${nextDueDate}, ${nextRefId}, 'QRIS', 'pending')
+                RETURNING id, nominal, month, due_date, ref_id
+              `;
+              nextBillData = insertNextBill.rows[0];
+              await sql`
+                INSERT INTO logs (user_id, action) 
+                VALUES (${userId}, ${'Tagihan bulan depan (' + nextMonthLabel + ', JT ' + nextDueDateFormatted + ') otomatis dibuat: ' + nextRefId})
+              `;
+            }
+          }
+
+          // Kirim Notifikasi WhatsApp via Fonnte
           try {
             const tokenQuery = await sql`SELECT key_value FROM settings WHERE key_name = 'fonnte_token'`;
             const fonnteToken = tokenQuery.rows[0]?.key_value;
 
-            if (fonnteToken && fonnteToken.trim()) {
-              const userQuery = await sql`
-                SELECT u.name, u.phone, r.number AS room_number
-                FROM users u
-                LEFT JOIN rooms r ON (u.room_id = r.id OR u.room_id::text = r.number::text)
-                WHERE u.id = ${userId}
-              `;
+            if (fonnteToken && fonnteToken.trim() && tenant && tenant.phone && tenant.phone.trim()) {
+              const cleanPhone = tenant.phone.replace(/\D/g, '');
+              const nowWIB = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
+              const nowStr = `${String(nowWIB.getDate()).padStart(2, '0')} ${INDO_MONTHS[nowWIB.getMonth()]} ${nowWIB.getFullYear()}`;
 
-              const tenant = userQuery.rows[0];
-              if (tenant && tenant.phone && tenant.phone.trim()) {
-                const cleanPhone = tenant.phone.replace(/\D/g, '');
-                const nowStr = new Date().toLocaleDateString('id-ID', {
-                  day: '2-digit',
-                  month: 'long',
-                  year: 'numeric'
-                });
-
-                const receiptMsg = 
+              // 1. KIRIM LANGSUNG (0 DETIK): STRUK PEMBAYARAN BERHASIL
+              const receiptMsg = 
 `🎉 *PEMBAYARAN SEWA BERHASIL - ADIBJAYAKOS*
 
 Halo Kak *${tenant.name}*,
@@ -119,12 +179,53 @@ Terima kasih! Pembayaran sewa kamar Anda telah kami terima dan diverifikasi seca
 • Tanggal: *${nowStr}*
 • Status: *LUNAS (BERHASIL)*
 
-✅ Akses pintu kamar & sensor sidik jari Anda telah *AKTIF* hingga tanggal 25 bulan berikutnya.
+✅ Akses pintu kamar & sensor sidik jari Anda telah *AKTIF* hingga *${nextDueDateFormatted}*.
 
 Salam hangat,
 *ADIB JAYAKOS*`;
 
-                await fetch('https://api.fonnte.com/send', {
+              await fetch('https://api.fonnte.com/send', {
+                method: 'POST',
+                headers: {
+                  'Authorization': fonnteToken.trim(),
+                  'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                  target: cleanPhone,
+                  message: receiptMsg,
+                  countryCode: '62'
+                })
+              });
+
+              await sql`INSERT INTO logs (user_id, action) VALUES (${userId}, ${'Struk WA Otomatis Terkirim ke ' + tenant.phone})`;
+
+              // 2. JADWALKAN OTOMATIS 3 MENIT (180 DETIK): TAGIHAN BULAN DEPAN
+              if (nextBillData) {
+                const delaySeconds = 180; // 3 menit setelah pembayaran
+                const scheduleUnix = Math.floor(Date.now() / 1000) + delaySeconds;
+                const dueFormatted = formatIndoFullDate(nextBillData.due_date);
+
+                const nextBillMsg = 
+`📄 *TAGIHAN SEWA BULAN DEPAN - ADIBJAYAKOS*
+
+Halo Kak *${tenant.name}*,
+Berikut adalah rincian tagihan sewa kamar kos Anda untuk periode bulan berikutnya yang diterbitkan secara otomatis oleh sistem:
+
+🏠 *Kamar:* Kamar ${tenant.room_number || '-'}
+🗓️ *Periode Sewa:* ${nextBillData.month}
+📅 *Jatuh Tempo:* ${dueFormatted}
+💰 *Nominal Tagihan:* Rp ${Number(nextBillData.nominal).toLocaleString('id-ID')}
+🧾 *No. Invoice:* ${nextBillData.ref_id}
+
+_Akses pintu kamar Anda saat ini tetap AKTIF hingga ${dueFormatted}. Pembayaran untuk periode bulan depan dapat dilakukan kapan saja sebelum tanggal jatuh tempo melalui website:_
+👉 https://smart-kos-two.vercel.app
+
+Terima kasih atas kepercayaan Anda tinggal bersama kami!
+
+Salam hangat,
+*ADIB JAYAKOS*`;
+
+                const scheduleRes = await fetch('https://api.fonnte.com/send', {
                   method: 'POST',
                   headers: {
                     'Authorization': fonnteToken.trim(),
@@ -132,12 +233,17 @@ Salam hangat,
                   },
                   body: JSON.stringify({
                     target: cleanPhone,
-                    message: receiptMsg,
-                    countryCode: '62'
+                    message: nextBillMsg,
+                    countryCode: '62',
+                    schedule: scheduleUnix
                   })
                 });
 
-                await sql`INSERT INTO logs (user_id, action) VALUES (${userId}, ${'Struk WA Otomatis Terkirim ke ' + tenant.phone})`;
+                const scheduleData = await scheduleRes.json().catch(() => ({}));
+                await sql`
+                  INSERT INTO logs (user_id, action) 
+                  VALUES (${userId}, ${'Tagihan WA bulan depan (' + nextBillData.month + ') dijadwalkan terkirim dalam 3 menit ke ' + tenant.phone + ' (Status: ' + (scheduleData.status ? 'Terjadwal' : 'Diproses') + ')'})
+                `;
               }
             }
           } catch (waErr) {
@@ -169,7 +275,6 @@ Salam hangat,
         return res.status(200).json({ success: false, message: 'Minimal pembayaran QRIS TokoPay adalah Rp 1.000' });
       }
 
-      // Generate Ref ID berformat ADIBKOS-[USER_ID]-[UNIX_TIMESTAMP]
       const parts = (refId || '').split('-');
       const userId = parts.length >= 2 ? parts[1] : '1';
       const freshRefId = `ADIBKOS-${userId}-${Math.floor(Date.now() / 1000)}`;
