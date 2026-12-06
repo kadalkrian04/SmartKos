@@ -1,5 +1,14 @@
 import { sql } from '@vercel/postgres';
 
+// Menaikkan batas ukuran payload API menjadi 10MB agar upload foto resolusi tinggi dari HP tidak ditolak (Error 413)
+export const config = {
+  api: {
+    bodyParser: {
+      sizeLimit: '10mb',
+    },
+  },
+};
+
 const INDO_MONTHS = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
   'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
@@ -12,14 +21,12 @@ function getIndoMonthYearWIB() {
 
 export default async function handler(req, res) {
   try {
-    // Auto-migrasi kolom dokumen identitas (Foto Wajah, KTP, KK) dan persetujuan peraturan kos
-    try {
-      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_face TEXT DEFAULT ''`;
-      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_ktp TEXT DEFAULT ''`;
-      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_kk TEXT DEFAULT ''`;
-      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS agreed_rules BOOLEAN DEFAULT false`;
-      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS agreed_rules_at TIMESTAMP DEFAULT NULL`;
-    } catch (migErr) {}
+    // Auto-migrasi kolom dokumen identitas (Foto Wajah, KTP, KK) dan persetujuan peraturan kos secara terpisah agar aman
+    try { await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_face TEXT DEFAULT ''`; } catch (e) {}
+    try { await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_ktp TEXT DEFAULT ''`; } catch (e) {}
+    try { await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_kk TEXT DEFAULT ''`; } catch (e) {}
+    try { await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS agreed_rules BOOLEAN DEFAULT false`; } catch (e) {}
+    try { await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS agreed_rules_at TIMESTAMP DEFAULT NULL`; } catch (e) {}
 
     if (req.method === 'GET') {
       const action = req.query.action;
@@ -53,27 +60,75 @@ export default async function handler(req, res) {
 
     if (req.method === 'POST') {
       const action = req.query.action;
-      const { userId, roomId } = req.body;
+      let body = req.body || {};
+      if (typeof body === 'string') {
+        try { body = JSON.parse(body); } catch (e) {}
+      }
+      const { userId, roomId } = body;
 
-      // 1. Upload Dokumen Identitas (Foto Wajah, Foto KTP, Foto Kartu Keluarga)
+      // 1. Upload Dokumen Identitas (Mendukung simpan satuan otomatis maupun simpan sekaligus)
       if (action === 'upload-documents') {
-        const { photo_face, photo_ktp, photo_kk } = req.body;
-        if (!userId) {
-          return res.status(400).json({ success: false, message: 'User ID wajib disertakan' });
+        const { photo_face, photo_ktp, photo_kk, field, imageData } = body;
+        const targetUid = parseInt(userId, 10);
+
+        if (!targetUid || isNaN(targetUid)) {
+          return res.status(400).json({ success: false, message: 'User ID tidak valid' });
         }
 
-        if (photo_face !== undefined && photo_face !== null && photo_face !== '') {
-          await sql`UPDATE users SET photo_face = ${photo_face} WHERE id = ${userId}`;
-        }
-        if (photo_ktp !== undefined && photo_ktp !== null && photo_ktp !== '') {
-          await sql`UPDATE users SET photo_ktp = ${photo_ktp} WHERE id = ${userId}`;
-        }
-        if (photo_kk !== undefined && photo_kk !== null && photo_kk !== '') {
-          await sql`UPDATE users SET photo_kk = ${photo_kk} WHERE id = ${userId}`;
+        let updatedLabel = [];
+
+        // Mode simpan satuan langsung saat foto dipilih (lebih ringan & anti gagal)
+        if (field && imageData !== undefined) {
+          if (field === 'photo_face') {
+            await sql`UPDATE users SET photo_face = ${imageData} WHERE id = ${targetUid}`;
+            updatedLabel.push('Foto Wajah');
+          } else if (field === 'photo_ktp') {
+            await sql`UPDATE users SET photo_ktp = ${imageData} WHERE id = ${targetUid}`;
+            updatedLabel.push('Foto e-KTP');
+          } else if (field === 'photo_kk') {
+            await sql`UPDATE users SET photo_kk = ${imageData} WHERE id = ${targetUid}`;
+            updatedLabel.push('Foto Kartu Keluarga');
+          }
         }
 
-        await sql`INSERT INTO logs (user_id, action) VALUES (${userId}, 'Mengunggah dokumen identitas (Foto Wajah / KTP / KK)')`;
-        return res.status(200).json({ success: true, message: 'Dokumen identitas berhasil disimpan!' });
+        // Mode simpan batch (semua dokumen yang tersedia)
+        if (photo_face && typeof photo_face === 'string' && photo_face.startsWith('data:image')) {
+          await sql`UPDATE users SET photo_face = ${photo_face} WHERE id = ${targetUid}`;
+          if (!updatedLabel.includes('Foto Wajah')) updatedLabel.push('Foto Wajah');
+        }
+        if (photo_ktp && typeof photo_ktp === 'string' && photo_ktp.startsWith('data:image')) {
+          await sql`UPDATE users SET photo_ktp = ${photo_ktp} WHERE id = ${targetUid}`;
+          if (!updatedLabel.includes('Foto e-KTP')) updatedLabel.push('Foto e-KTP');
+        }
+        if (photo_kk && typeof photo_kk === 'string' && photo_kk.startsWith('data:image')) {
+          await sql`UPDATE users SET photo_kk = ${photo_kk} WHERE id = ${targetUid}`;
+          if (!updatedLabel.includes('Foto Kartu Keluarga')) updatedLabel.push('Foto Kartu Keluarga');
+        }
+
+        if (updatedLabel.length === 0) {
+          return res.status(400).json({ success: false, message: 'Tidak ada file foto baru yang dipilih untuk disimpan.' });
+        }
+
+        // Verifikasi ulang status tersimpan di database Neon
+        const verifyRes = await sql`
+          SELECT 
+            (LENGTH(COALESCE(photo_face, '')) > 10) AS has_face,
+            (LENGTH(COALESCE(photo_ktp, '')) > 10) AS has_ktp,
+            (LENGTH(COALESCE(photo_kk, '')) > 10) AS has_kk
+          FROM users
+          WHERE id = ${targetUid}
+        `;
+
+        await sql`
+          INSERT INTO logs (user_id, action) 
+          VALUES (${targetUid}, ${'Berhasil menyimpan dokumen identitas: ' + updatedLabel.join(', ')})
+        `;
+
+        return res.status(200).json({ 
+          success: true, 
+          message: `${updatedLabel.join(', ')} berhasil disimpan permanen!`,
+          status: verifyRes.rows[0] || {}
+        });
       }
 
       // 2. Persetujuan Undang-Undang & Peraturan Kos oleh Penghuni

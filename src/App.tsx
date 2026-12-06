@@ -33,8 +33,8 @@ PASAL 5: LARANGAN KERAS & SANKSI
 2. Dilarang memelihara hewan peliharaan di dalam kamar kos tanpa izin pengelola.
 3. Pelanggaran terhadap Pasal 5 akan dikenakan sanksi pengeluaran secara sepihak tanpa pengembalian uang sewa.`;
 
-// Helper kompresi gambar otomatis di browser agar upload dokumen KTP/Wajah/KK cepat dan ringan
-const compressImageToBase64 = (file: File, maxWidth = 900, quality = 0.78): Promise<string> => {
+// Helper kompresi gambar otomatis di browser agar upload dokumen KTP/Wajah/KK cepat, ringan, dan anti-gagal
+const compressImageToBase64 = (file: File, maxWidth = 800, quality = 0.72): Promise<string> => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (event) => {
@@ -63,6 +63,43 @@ const compressImageToBase64 = (file: File, maxWidth = 900, quality = 0.78): Prom
     reader.onerror = () => reject(new Error('Gagal membaca file'));
     reader.readAsDataURL(file);
   });
+};
+
+interface RuleCardItem {
+  badge: string;
+  title: string;
+  points: string[];
+}
+
+// Memecah teks Undang-Undang & Peraturan Kos menjadi kartu-kartu pasal yang rapi & mobile-friendly
+const parseKosRulesToCards = (rawText: string): RuleCardItem[] => {
+  const text = (rawText || DEFAULT_KOS_RULES).trim();
+  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+  const cards: RuleCardItem[] = [];
+  let current: RuleCardItem | null = null;
+
+  for (const line of lines) {
+    const pasalMatch = line.match(/^(PASAL\s+\d+)\s*[:\-–.]?\s*(.*)$/i);
+    if (pasalMatch) {
+      if (current) cards.push(current);
+      current = {
+        badge: pasalMatch[1].toUpperCase(),
+        title: pasalMatch[2].trim() || 'Ketentuan Tata Tertib',
+        points: []
+      };
+    } else {
+      if (!current) {
+        current = {
+          badge: `KETENTUAN ${cards.length + 1}`,
+          title: 'Peraturan Umum Kos',
+          points: []
+        };
+      }
+      current.points.push(line.replace(/^\d+[\.\)]\s*/, ''));
+    }
+  }
+  if (current) cards.push(current);
+  return cards;
 };
 
 class ErrorBoundary extends Component<{children: React.ReactNode}, {hasError: boolean, error: string}> {
@@ -307,7 +344,7 @@ function AppContent() {
   });
   const [docViewModal, setDocViewModal] = useState<any | null>(null);
   const [isLoadingDocs, setIsLoadingDocs] = useState(false);
-
+  const [savingDocField, setSavingDocField] = useState<string | null>(null);
   const [reportStartDate, setReportStartDate] = useState(() => {
     const d = new Date();
     d.setDate(1);
@@ -874,6 +911,10 @@ function AppContent() {
 
   const handleSelectDocumentFile = async (field: 'photo_face' | 'photo_ktp' | 'photo_kk', file?: File, isAdminModal = false) => {
     if (!file) return;
+    const targetUid = isAdminModal && docViewModal ? docViewModal.user?.id : currentUser?.id;
+    if (!targetUid) return;
+
+    setSavingDocField(field);
     try {
       const compressed = await compressImageToBase64(file);
       if (isAdminModal && docViewModal) {
@@ -881,9 +922,33 @@ function AppContent() {
       } else {
         setResidentDocs(prev => ({ ...prev, [field]: compressed }));
       }
-      showToast('Foto siap disimpan', 'info');
-    } catch (err) {
-      showToast('Gagal memproses file foto', 'error');
+
+      // Langsung simpan satuan ke server agar anti-gagal dan tidak perlu menunggu 3 foto penuh
+      const res = await axios.post('/api/users?action=upload-documents', {
+        userId: targetUid,
+        field,
+        imageData: compressed
+      });
+
+      if (res.data.success) {
+        const labelMap: Record<string, string> = {
+          photo_face: 'Foto Wajah',
+          photo_ktp: 'Foto e-KTP',
+          photo_kk: 'Foto Kartu Keluarga'
+        };
+        showToast(`${labelMap[field] || 'Dokumen'} berhasil tersimpan permanen!`, 'success');
+        if (!isAdminModal) {
+          const flagKey = field === 'photo_face' ? 'has_face' : field === 'photo_ktp' ? 'has_ktp' : 'has_kk';
+          setCurrentUser((prev: any) => prev ? { ...prev, [flagKey]: true } : prev);
+        }
+        fetchDashboardData(false, true);
+      } else {
+        showToast(res.data.message || 'Gagal menyimpan foto ke server', 'error');
+      }
+    } catch (err: any) {
+      showToast(err.response?.data?.message || 'Gagal memproses & menyimpan foto', 'error');
+    } finally {
+      setSavingDocField(null);
     }
   };
 
@@ -897,14 +962,14 @@ function AppContent() {
         photo_kk: docsPayload.photo_kk
       });
       if (res.data.success) {
-        showToast('Dokumen identitas (Foto Wajah, KTP & KK) berhasil disimpan!', 'success');
+        showToast('Seluruh dokumen identitas berhasil disimpan!', 'success');
         if (closeModal) setDocViewModal(null);
         fetchDashboardData();
       } else {
         showToast(res.data.message || 'Gagal menyimpan dokumen', 'error');
       }
-    } catch (err) {
-      showToast('Gagal mengunggah dokumen ke server', 'error');
+    } catch (err: any) {
+      showToast(err.response?.data?.message || 'Gagal mengunggah dokumen ke server', 'error');
     } finally {
       setIsLoading(false);
     }
@@ -2935,58 +3000,85 @@ function AppContent() {
 
         {/* VIEW: PERATURAN & UNDANG-UNDANG KOS (ADMIN) */}
         {view === 'admin_rules' && (
-          <div className="space-y-6 max-w-4xl">
-            <div className="bg-white p-5 sm:p-6 rounded-2xl shadow-sm border border-slate-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+          <div className="space-y-4 sm:space-y-6 max-w-4xl">
+            <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
               <div>
                 <h3 className="text-lg sm:text-xl font-black text-slate-800 flex items-center">
-                  <Scale className="mr-2.5 text-blue-600" size={24} /> Undang-Undang & Peraturan Tata Tertib Kos
+                  <Scale className="mr-2.5 text-blue-600" size={22} /> Undang-Undang & Peraturan Kos
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Atur pasal-pasal peraturan kos yang wajib dibaca dan disetujui oleh seluruh penghuni
+                  Atur pasal-pasal peraturan kos yang wajib dibaca dan disetujui penghuni
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setIsEditingRules(!isEditingRules)}
-                className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold flex items-center shadow-md cursor-pointer"
+                className="w-full sm:w-auto bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center shadow-md cursor-pointer"
               >
                 <Edit size={14} className="mr-1.5" /> {isEditingRules ? 'Batal Edit' : 'Edit Isi Peraturan'}
               </button>
             </div>
 
-            <div className="bg-white p-5 sm:p-7 rounded-2xl shadow-sm border border-slate-200 space-y-4">
-              {isEditingRules ? (
-                <div className="space-y-4">
-                  <textarea
-                    rows={16}
-                    value={kosRulesText}
-                    onChange={(e) => setKosRulesText(e.target.value)}
-                    className="w-full p-4 text-xs sm:text-sm border border-slate-300 rounded-xl bg-slate-50 font-sans leading-relaxed outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setIsEditingRules(false)}
-                      className="px-4 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
-                    >
-                      Batal
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleSaveKosRules}
-                      disabled={isLoading}
-                      className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center shadow-md cursor-pointer"
-                    >
-                      <Save size={15} className="mr-1.5" /> Simpan Undang-Undang Kos
-                    </button>
+            {isEditingRules ? (
+              <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200 space-y-4">
+                <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-[11px] text-blue-800">
+                  <strong>Tips Format Otomatis:</strong> Awali setiap bagian dengan <code>PASAL 1: JUDUL PASAL</code> agar otomatis tampil sebagai kartu terpisah yang rapi di HP.
+                </div>
+                <textarea
+                  rows={16}
+                  value={kosRulesText}
+                  onChange={(e) => setKosRulesText(e.target.value)}
+                  className="w-full p-3.5 text-xs sm:text-sm border border-slate-300 rounded-xl bg-slate-50 font-sans leading-relaxed outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingRules(false)}
+                    className="px-4 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveKosRules}
+                    disabled={isLoading}
+                    className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center shadow-md cursor-pointer"
+                  >
+                    <Save size={15} className="mr-1.5" /> Simpan Peraturan
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4">
+                {parseKosRulesToCards(kosRulesText).map((card, cIdx) => (
+                  <div
+                    key={cIdx}
+                    className="bg-white p-4 sm:p-5 rounded-2xl shadow-xs border border-slate-200/90 flex flex-col justify-between space-y-3"
+                  >
+                    <div>
+                      <div className="flex items-center gap-2 mb-2.5 pb-2.5 border-b border-slate-100">
+                        <span className="px-2.5 py-0.5 rounded-lg text-[10px] font-black bg-blue-600 text-white tracking-wider uppercase flex-shrink-0">
+                          {card.badge}
+                        </span>
+                        <h4 className="font-black text-slate-800 text-xs sm:text-sm leading-snug">
+                          {card.title}
+                        </h4>
+                      </div>
+                      <ul className="space-y-2.5">
+                        {card.points.map((pt, pIdx) => (
+                          <li key={pIdx} className="flex items-start gap-2.5 text-xs text-slate-600 leading-relaxed">
+                            <span className="w-5 h-5 rounded-full bg-slate-100 text-slate-700 font-bold text-[10px] flex items-center justify-center flex-shrink-0 mt-0.5">
+                              {pIdx + 1}
+                            </span>
+                            <span className="flex-1">{pt}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
                   </div>
-                </div>
-              ) : (
-                <div className="whitespace-pre-line text-xs sm:text-sm text-slate-700 leading-relaxed bg-slate-50/70 p-5 rounded-xl border border-slate-200/80">
-                  {kosRulesText}
-                </div>
-              )}
-            </div>
+                ))}
+              </div>
+            )}
 
             {/* Daftar Status Persetujuan Penghuni */}
             <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
@@ -3512,10 +3604,18 @@ function AppContent() {
                   { key: 'photo_kk' as const, label: '3. Foto Kartu Keluarga (KK)' }
                 ].map(item => {
                   const imgSrc = docViewModal[item.key];
+                  const isSavingThis = savingDocField === item.key;
                   return (
                     <div key={item.key} className="border border-slate-200 rounded-xl p-3 bg-slate-50 flex flex-col justify-between">
                       <div>
-                        <span className="text-xs font-bold text-slate-700 block mb-2">{item.label}</span>
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-xs font-bold text-slate-700">{item.label}</span>
+                          {isSavingThis ? (
+                            <span className="text-[10px] font-bold text-blue-600 animate-pulse">Menyimpan...</span>
+                          ) : imgSrc ? (
+                            <span className="text-[10px] font-bold text-emerald-600">✓ Tersimpan</span>
+                          ) : null}
+                        </div>
                         <div className="h-44 bg-white rounded-lg border border-dashed border-slate-300 flex items-center justify-center overflow-hidden mb-2">
                           {imgSrc ? (
                             <img src={imgSrc} alt={item.label} className="w-full h-full object-contain" />
@@ -3529,10 +3629,11 @@ function AppContent() {
                       </div>
                       <div className="flex items-center gap-1.5">
                         <label className="flex-1 py-1.5 px-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-[11px] font-bold text-center cursor-pointer">
-                          Ganti / Upload
+                          {isSavingThis ? 'Mengunggah...' : 'Ganti / Upload'}
                           <input
                             type="file"
                             accept="image/*"
+                            disabled={isSavingThis}
                             className="hidden"
                             onChange={(e) => handleSelectDocumentFile(item.key, e.target.files?.[0], true)}
                           />
@@ -3557,17 +3658,9 @@ function AppContent() {
                 <button
                   type="button"
                   onClick={() => setDocViewModal(null)}
-                  className="px-4 py-2.5 bg-slate-100 text-slate-700 rounded-xl font-bold text-xs cursor-pointer"
+                  className="px-5 py-2.5 bg-slate-800 hover:bg-slate-900 text-white rounded-xl font-bold text-xs cursor-pointer"
                 >
-                  Tutup
-                </button>
-                <button
-                  type="button"
-                  disabled={isLoading}
-                  onClick={() => handleSaveResidentDocuments(docViewModal.user.id, docViewModal, true)}
-                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs shadow-md cursor-pointer"
-                >
-                  Simpan Dokumen
+                  Selesai & Tutup
                 </button>
               </div>
             </div>
@@ -3971,46 +4064,48 @@ function AppContent() {
                  <p className="text-xs text-slate-500 mb-4">Riwayat pembayaran akan tercatat otomatis setelah Anda menyewa kamar.</p>
                </div>
              ) : (
-               <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200">
-                 <h3 className="text-base sm:text-lg font-bold mb-4 flex items-center border-b pb-3"><FileText className="mr-2 text-blue-600" size={20}/> Riwayat Pembayaran</h3>
+               <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200 overflow-x-auto">
+                 <h3 className="text-base sm:text-lg font-bold mb-4 flex items-center border-b pb-3">
+                   <FileText className="mr-2 text-blue-600" size={20}/> Riwayat Pembayaran Anda
+                 </h3>
                  {historyBills.length > 0 ? (
                    <div className="overflow-x-auto rounded-xl border border-slate-200">
-                     <table className="w-full text-left text-xs whitespace-nowrap">
+                     <table className="w-full text-left text-xs sm:text-sm whitespace-nowrap">
                        <thead className="bg-slate-100">
                          <tr>
-                           <th className="p-3">Bulan</th>
-                           <th className="p-3">Invoice</th>
-                           <th className="p-3">Metode</th>
-                           <th className="p-3">Nominal</th>
-                           <th className="p-3">Status</th>
+                           <th className="p-3.5">Bulan Tagihan</th>
+                           <th className="p-3.5">Ref TokoPay (Invoice)</th>
+                           <th className="p-3.5">Metode Bayar</th>
+                           <th className="p-3.5">Nominal</th>
+                           <th className="p-3.5">Status</th>
                          </tr>
                        </thead>
                        <tbody className="divide-y divide-slate-100">
                          {historyBills.map(b => (
-                           <tr key={b.id}>
-                             <td className="p-3">{b.month}</td>
-                             <td className="p-3 font-mono font-bold text-slate-700">{b.ref_id}</td>
-                             <td className="p-3">{renderPaymentBadge(b.payment_method)}</td>
-                             <td className="p-3 font-bold text-slate-800">Rp {Number(b.nominal).toLocaleString('id-ID')}</td>
-                             <td className="p-3"><span className="bg-green-100 text-green-700 px-2.5 py-0.5 rounded-full font-bold text-[10px]">LUNAS</span></td>
+                           <tr key={b.id} className="hover:bg-slate-50">
+                             <td className="p-3.5">{b.month}</td>
+                             <td className="p-3.5 font-mono text-xs font-bold text-slate-700">{b.ref_id}</td>
+                             <td className="p-3.5">{renderPaymentBadge(b.payment_method)}</td>
+                             <td className="p-3.5 font-bold text-slate-800">Rp {Number(b.nominal).toLocaleString('id-ID')}</td>
+                             <td className="p-3.5"><span className="bg-green-100 text-green-700 px-2.5 py-1 rounded-full font-bold text-xs">LUNAS</span></td>
                            </tr>
                          ))}
                        </tbody>
                      </table>
                    </div>
                  ) : (
-                   <div className="text-center py-8 text-slate-400 text-xs bg-slate-50 rounded-xl border border-dashed">
-                     Belum ada riwayat pembayaran.
+                   <div className="text-center py-10 text-slate-500 bg-slate-50 rounded-xl border border-dashed border-slate-300 text-xs">
+                     Belum ada riwayat pembayaran yang tercatat.
                    </div>
                  )}
                </div>
              )
           )}
 
-          {/* VIEW: PERATURAN & UNDANG-UNDANG KOS (PENGHUNI) */}
+          {/* VIEW: PERATURAN & UNDANG-UNDANG KOS (PENGHUNI - CARD MOBILE FRIENDLY) */}
           {view === 'resident_rules' && (
-            <div className="bg-white p-5 sm:p-8 rounded-2xl shadow-sm border border-slate-200 space-y-5 max-w-3xl mx-auto">
-              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b pb-4">
+            <div className="space-y-4 max-w-3xl mx-auto">
+              <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2.5">
                 <div>
                   <h3 className="text-lg sm:text-xl font-black text-slate-800 flex items-center">
                     <Scale className="mr-2 text-blue-600" size={22} /> Undang-Undang & Peraturan Kos
@@ -4028,8 +4123,33 @@ function AppContent() {
                 )}
               </div>
 
-              <div className="whitespace-pre-line text-xs sm:text-sm text-slate-700 leading-relaxed bg-slate-50 p-4 sm:p-6 rounded-2xl border border-slate-200">
-                {kosRulesText}
+              {/* Kartu Pasal Mobile-Friendly */}
+              <div className="space-y-3">
+                {parseKosRulesToCards(kosRulesText).map((card, cIdx) => (
+                  <div
+                    key={cIdx}
+                    className="bg-white p-4 sm:p-5 rounded-2xl shadow-xs border border-slate-200 space-y-3"
+                  >
+                    <div className="flex items-center gap-2.5 pb-2.5 border-b border-slate-100">
+                      <span className="px-2.5 py-1 rounded-lg text-[10px] font-black bg-blue-600 text-white tracking-wider uppercase flex-shrink-0">
+                        {card.badge}
+                      </span>
+                      <h4 className="font-black text-slate-800 text-xs sm:text-sm leading-snug">
+                        {card.title}
+                      </h4>
+                    </div>
+                    <ul className="space-y-2.5">
+                      {card.points.map((pt, pIdx) => (
+                        <li key={pIdx} className="flex items-start gap-2.5 text-xs sm:text-[13px] text-slate-600 leading-relaxed">
+                          <span className="w-5 h-5 rounded-full bg-blue-50 text-blue-700 border border-blue-200/70 font-bold text-[10px] flex items-center justify-center flex-shrink-0 mt-0.5">
+                            {pIdx + 1}
+                          </span>
+                          <span className="flex-1">{pt}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
               </div>
 
               {!currentUser?.agreed_rules ? (
@@ -4037,13 +4157,13 @@ function AppContent() {
                   type="button"
                   onClick={handleAgreeKosRules}
                   disabled={isLoading}
-                  className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs sm:text-sm shadow-md transition flex items-center justify-center cursor-pointer"
+                  className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl font-bold text-xs sm:text-sm shadow-md transition flex items-center justify-center cursor-pointer"
                 >
                   <CheckCircle size={16} className="mr-2" /> Saya Telah Membaca & Menyetujui Peraturan Kos
                 </button>
               ) : (
-                <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-center text-xs text-emerald-800 font-semibold">
-                  Anda telah menyetujui seluruh pasal Undang-Undang & Peraturan Tata Tertib Kos.
+                <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl text-center text-xs text-emerald-800 font-semibold">
+                  ✓ Anda telah menyetujui seluruh pasal Undang-Undang & Peraturan Tata Tertib Kos.
                 </div>
               )}
             </div>
@@ -4066,14 +4186,14 @@ function AppContent() {
                  </div>
                </div>
 
-               {/* KARTU UPLOAD DOKUMEN IDENTITAS (FOTO WAJAH, FOTO KTP, FOTO KARTU KELUARGA) */}
+               {/* KARTU UPLOAD DOKUMEN IDENTITAS (AUTO-SAVE PER FOTO) */}
                <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200 space-y-4">
                  <div className="border-b pb-3">
                    <h4 className="font-black text-slate-800 text-sm sm:text-base flex items-center">
                      <Camera className="mr-2 text-blue-600" size={18} /> Upload Dokumen Identitas Penghuni
                    </h4>
                    <p className="text-xs text-slate-500 mt-0.5">
-                     Unggah Foto Wajah terbaru, Foto e-KTP, dan Foto Kartu Keluarga (KK) untuk verifikasi data penghuni.
+                     Foto otomatis tersimpan langsung begitu Anda memilih atau memotret gambar.
                    </p>
                  </div>
 
@@ -4087,10 +4207,18 @@ function AppContent() {
                        { key: 'photo_kk' as const, label: '3. Foto Kartu Keluarga', hint: 'Foto halaman penuh KK' }
                      ].map(doc => {
                        const preview = residentDocs[doc.key];
+                       const isSavingThis = savingDocField === doc.key;
                        return (
                          <div key={doc.key} className="border border-slate-200 rounded-xl p-3 bg-slate-50 flex flex-col justify-between">
                            <div>
-                             <span className="text-xs font-bold text-slate-800 block">{doc.label}</span>
+                             <div className="flex items-center justify-between gap-1">
+                               <span className="text-xs font-bold text-slate-800">{doc.label}</span>
+                               {isSavingThis ? (
+                                 <span className="text-[10px] font-bold text-blue-600 animate-pulse">Menyimpan...</span>
+                               ) : preview ? (
+                                 <span className="text-[10px] font-bold text-emerald-600">✓ Tersimpan</span>
+                               ) : null}
+                             </div>
                              <span className="text-[10px] text-slate-400 block mb-2">{doc.hint}</span>
                              <div className="h-36 bg-white rounded-lg border border-dashed border-slate-300 flex items-center justify-center overflow-hidden mb-2.5">
                                {preview ? (
@@ -4104,10 +4232,11 @@ function AppContent() {
                              </div>
                            </div>
                            <label className="w-full py-2 px-2 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 rounded-lg text-[11px] font-bold text-center cursor-pointer transition shadow-2xs">
-                             {preview ? 'Ganti Foto' : 'Pilih / Ambil Foto'}
+                             {isSavingThis ? 'Mengunggah...' : preview ? 'Ganti Foto' : 'Pilih / Ambil Foto'}
                              <input
                                type="file"
                                accept="image/*"
+                               disabled={isSavingThis}
                                className="hidden"
                                onChange={(e) => handleSelectDocumentFile(doc.key, e.target.files?.[0], false)}
                              />
@@ -4118,14 +4247,16 @@ function AppContent() {
                    </div>
                  )}
 
-                 <button
-                   type="button"
-                   disabled={isLoading}
-                   onClick={() => handleSaveResidentDocuments(currentUser.id, residentDocs, false)}
-                   className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-3 rounded-xl font-bold text-xs shadow-md transition flex items-center justify-center cursor-pointer"
-                 >
-                   <Save size={15} className="mr-1.5" /> Simpan Dokumen Wajah, KTP & KK
-                 </button>
+                 {(residentDocs.photo_face || residentDocs.photo_ktp || residentDocs.photo_kk) && (
+                   <button
+                     type="button"
+                     disabled={isLoading || Boolean(savingDocField)}
+                     onClick={() => handleSaveResidentDocuments(currentUser.id, residentDocs, false)}
+                     className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl font-bold text-xs shadow-sm transition flex items-center justify-center cursor-pointer"
+                   >
+                     <Save size={14} className="mr-1.5" /> Sinkronkan Ulang Semua Foto
+                   </button>
+                 )}
                </div>
 
                <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200">

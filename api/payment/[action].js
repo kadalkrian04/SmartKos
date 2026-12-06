@@ -1,5 +1,6 @@
 import { sql } from '@vercel/postgres';
 import axios from 'axios';
+import crypto from 'crypto';
 
 const INDO_MONTHS = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
@@ -15,6 +16,95 @@ function formatIndoFullDate(dateVal) {
   const d = new Date(dateVal);
   const day = String(d.getUTCDate()).padStart(2, '0');
   return `${day} ${INDO_MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
+// Membersihkan kredensial TokoPay dari spasi/enter tersembunyi & mengecek urutan kolom
+function sanitizeTokoPayCredentials(rawMerchant, rawSecret) {
+  let merchant = String(rawMerchant || '').replace(/\s+/g, '').trim();
+  let secret = String(rawSecret || '').replace(/\s+/g, '').trim();
+
+  // Jika admin tidak sengaja menukar kolom Merchant ID (awalan M...) dan Secret Key
+  if (!merchant.toUpperCase().startsWith('M') && secret.toUpperCase().startsWith('M')) {
+    const temp = merchant;
+    merchant = secret;
+    secret = temp;
+  }
+
+  return { merchant, secret };
+}
+
+// Helper universal memanggil API TokoPay (mencoba GET v1/order & fallback POST v1/order dengan MD5 signature)
+async function createTokoPayOrder({ merchant, secret, refId, nominal, metode }) {
+  const cleanMerchant = encodeURIComponent(merchant);
+  const cleanSecret = encodeURIComponent(secret);
+  const cleanRef = encodeURIComponent(refId);
+
+  // Percobaan 1: Endpoint GET Standar TokoPay
+  const getUrl = `https://api.tokopay.id/v1/order?merchant=${cleanMerchant}&secret=${cleanSecret}&ref_id=${cleanRef}&nominal=${nominal}&metode=${metode}`;
+
+  try {
+    const resGet = await axios.get(getUrl, {
+      timeout: 12000,
+      validateStatus: () => true,
+      headers: {
+        'Accept': 'application/json',
+        'User-Agent': 'SmartKos-System/2.0'
+      }
+    });
+
+    if (resGet.data && resGet.data.data && (resGet.data.data.qr_link || resGet.data.data.qr_string || resGet.data.data.pay_url)) {
+      return { ok: true, payload: resGet.data };
+    }
+
+    // Jika error bukan Unauthorized (misal nominal kurang atau channel maintenance), langsung kembalikan pesan aslinya
+    const firstMsg = resGet.data?.error_msg || resGet.data?.message || '';
+    if (firstMsg && !firstMsg.toLowerCase().includes('unauthorized') && !firstMsg.toLowerCase().includes('signature')) {
+      return { ok: false, errorMsg: firstMsg, raw: resGet.data };
+    }
+  } catch (err) {
+    // Lanjut ke percobaan POST signature jika GET timeout/network error
+  }
+
+  // Percobaan 2: Endpoint POST Advance TokoPay dengan MD5 Signature (merchant:secret:ref_id)
+  try {
+    const signature = crypto
+      .createHash('md5')
+      .update(`${merchant}:${secret}:${refId}`)
+      .digest('hex');
+
+    const resPost = await axios.post(
+      'https://api.tokopay.id/v1/order',
+      {
+        merchant_id: merchant,
+        kode_channel: metode,
+        reff_id: refId,
+        amount: Number(nominal),
+        customer_name: 'Penghuni SmartKos',
+        customer_email: 'penghuni@smartkos.id',
+        customer_phone: '081234567890',
+        redirect_url: 'https://smart-kos-two.vercel.app',
+        signature
+      },
+      {
+        timeout: 12000,
+        validateStatus: () => true,
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'User-Agent': 'SmartKos-System/2.0'
+        }
+      }
+    );
+
+    if (resPost.data && resPost.data.data && (resPost.data.data.qr_link || resPost.data.data.qr_string || resPost.data.data.pay_url)) {
+      return { ok: true, payload: resPost.data };
+    }
+
+    const postMsg = resPost.data?.error_msg || resPost.data?.message || 'Unauthorized';
+    return { ok: false, errorMsg: postMsg, raw: resPost.data };
+  } catch (errPost) {
+    return { ok: false, errorMsg: errPost.message || 'Gagal menghubungi server TokoPay' };
+  }
 }
 
 export default async function handler(req, res) {
@@ -274,18 +364,20 @@ Salam hangat,
   }
 
   // =========================================================================
-  // 2. GENERATE QRIS TOKOPAY (ANTI-ERROR + FALLBACK CHANNEL)
+  // 2. GENERATE QRIS TOKOPAY (ANTI-UNAUTHORIZED + DUAL METHOD + FALLBACK)
   // =========================================================================
   if (action === 'qris') {
     if (req.method !== 'POST') return res.status(405).send('Method Not Allowed');
     const { refId, nominal } = req.body;
     try {
       const dbSettings = await sql`SELECT key_name, key_value FROM settings`;
-      let merchant = '', secret = '';
+      let rawMerchant = '', rawSecret = '';
       dbSettings.rows.forEach(r => {
-        if (r.key_name === 'tokopay_merchant_id') merchant = (r.key_value || '').trim();
-        if (r.key_name === 'tokopay_secret_key') secret = (r.key_value || '').trim();
+        if (r.key_name === 'tokopay_merchant_id') rawMerchant = r.key_value || '';
+        if (r.key_name === 'tokopay_secret_key') rawSecret = r.key_value || '';
       });
+
+      const { merchant, secret } = sanitizeTokoPayCredentials(rawMerchant, rawSecret);
 
       if (!merchant || !secret) {
         return res.status(200).json({ 
@@ -305,40 +397,51 @@ Salam hangat,
 
       await sql`UPDATE bills SET ref_id = ${freshRefId} WHERE ref_id = ${refId}`;
 
-      const requestTokoPay = async (metodeCode) => {
-        const url = `https://api.tokopay.id/v1/order?merchant=${encodeURIComponent(merchant)}&secret=${encodeURIComponent(secret)}&ref_id=${encodeURIComponent(freshRefId)}&nominal=${nominalBulat}&metode=${metodeCode}`;
-        const resTp = await axios.get(url, {
-          timeout: 12000,
-          headers: { 'Accept': 'application/json', 'User-Agent': 'SmartKos-App/1.0' }
+      // Coba QRIS standar terlebih dahulu, lalu fallback ke QRISREALTIME
+      let orderRes = await createTokoPayOrder({
+        merchant,
+        secret,
+        refId: freshRefId,
+        nominal: nominalBulat,
+        metode: 'QRIS'
+      });
+
+      if (!orderRes.ok) {
+        const fallbackRes = await createTokoPayOrder({
+          merchant,
+          secret,
+          refId: freshRefId,
+          nominal: nominalBulat,
+          metode: 'QRISREALTIME'
         });
-        return resTp.data;
-      };
-
-      let data = await requestTokoPay('QRIS');
-
-      // Fallback otomatis ke QRISREALTIME jika channel QRIS standar tidak mengembalikan QR
-      if (!data || !data.data || (!data.data.qr_link && !data.data.qr_string)) {
-        const fallbackData = await requestTokoPay('QRISREALTIME').catch(() => null);
-        if (fallbackData && fallbackData.data && (fallbackData.data.qr_link || fallbackData.data.qr_string)) {
-          data = fallbackData;
+        if (fallbackRes.ok) {
+          orderRes = fallbackRes;
         }
       }
 
-      if (data && data.data && (data.data.qr_link || data.data.qr_string)) {
-        const qrImageUrl = data.data.qr_link 
-          ? data.data.qr_link 
-          : `https://api.qrserver.com/v1/create-qr-code/?size=350x350&data=${encodeURIComponent(data.data.qr_string)}`;
+      if (orderRes.ok && orderRes.payload?.data) {
+        const tpData = orderRes.payload.data;
+        const qrImageUrl = tpData.qr_link 
+          ? tpData.qr_link 
+          : tpData.qr_string
+            ? `https://api.qrserver.com/v1/create-qr-code/?size=350x350&data=${encodeURIComponent(tpData.qr_string)}`
+            : null;
 
         return res.status(200).json({ 
           success: true, 
           qr_url: qrImageUrl, 
-          pay_url: data.data.pay_url || null,
+          pay_url: tpData.pay_url || null,
           new_ref_id: freshRefId 
         });
       } else {
-        const errDetail = data?.error_msg || data?.message || 'Kredensial TokoPay ditolak atau channel sedang gangguan';
-        await sql`INSERT INTO logs (user_id, action) VALUES (${userId}, ${'TokoPay QRIS Error: ' + errDetail})`;
-        return res.status(200).json({ success: false, message: `TokoPay: ${errDetail}` });
+        const errDetail = orderRes.errorMsg || 'Unauthorized';
+        const isUnauth = errDetail.toLowerCase().includes('unauthorized') || errDetail.toLowerCase().includes('signature');
+        const friendlyMsg = isUnauth
+          ? 'TokoPay: Unauthorized — Pastikan IP Whitelist di dashboard TokoPay KOSONG, dan periksa ulang Merchant ID & Secret Key di menu Pengaturan.'
+          : `TokoPay: ${errDetail}`;
+
+        await sql`INSERT INTO logs (user_id, action) VALUES (${userId}, ${friendlyMsg})`;
+        return res.status(200).json({ success: false, message: friendlyMsg });
       }
     } catch (error) {
       const apiErr = error.response?.data?.error_msg || error.response?.data?.message || error.message;
@@ -352,36 +455,50 @@ Salam hangat,
   if (action === 'test') {
     try {
       const dbSettings = await sql`SELECT key_name, key_value FROM settings`;
-      let merchant = '', secret = '';
+      let rawMerchant = '', rawSecret = '';
       dbSettings.rows.forEach(r => {
-        if (r.key_name === 'tokopay_merchant_id') merchant = (r.key_value || '').trim();
-        if (r.key_name === 'tokopay_secret_key') secret = (r.key_value || '').trim();
+        if (r.key_name === 'tokopay_merchant_id') rawMerchant = r.key_value || '';
+        if (r.key_name === 'tokopay_secret_key') rawSecret = r.key_value || '';
       });
+
+      const { merchant, secret } = sanitizeTokoPayCredentials(rawMerchant, rawSecret);
 
       if (!merchant || !secret) {
         return res.status(200).json({ success: false, message: 'Merchant ID atau Secret Key TokoPay masih kosong!' });
       }
 
       const refId = 'ADIBKOS-TEST-' + Math.floor(Date.now() / 1000);
-      const testOrder = async (metodeCode) => {
-        const url = `https://api.tokopay.id/v1/order?merchant=${encodeURIComponent(merchant)}&secret=${encodeURIComponent(secret)}&ref_id=${encodeURIComponent(refId)}&nominal=1000&metode=${metodeCode}`;
-        const resTp = await axios.get(url, { timeout: 12000 });
-        return resTp.data;
-      };
 
-      let data = await testOrder('QRIS');
-      if (!data || !data.data || (!data.data.qr_link && !data.data.qr_string)) {
-        const fallback = await testOrder('QRISREALTIME').catch(() => null);
-        if (fallback && fallback.data && (fallback.data.qr_link || fallback.data.qr_string)) {
-          data = fallback;
+      let testRes = await createTokoPayOrder({
+        merchant,
+        secret,
+        refId,
+        nominal: 1000,
+        metode: 'QRIS'
+      });
+
+      if (!testRes.ok) {
+        const fallback = await createTokoPayOrder({
+          merchant,
+          secret,
+          refId,
+          nominal: 1000,
+          metode: 'QRISREALTIME'
+        });
+        if (fallback.ok) {
+          testRes = fallback;
         }
       }
 
-      if (data && data.data && (data.data.qr_link || data.data.qr_string)) {
+      if (testRes.ok) {
         return res.status(200).json({ success: true, message: 'Sukses! API TokoPay terhubung dan QRIS berhasil digenerate.' });
       } else {
-        const reason = data?.error_msg || data?.message || 'Merchant ID / Secret Key tidak valid';
-        return res.status(200).json({ success: false, message: `Koneksi TokoPay Gagal: ${reason}` });
+        const reason = testRes.errorMsg || 'Unauthorized';
+        const isUnauth = reason.toLowerCase().includes('unauthorized') || reason.toLowerCase().includes('signature');
+        const msg = isUnauth
+          ? 'TokoPay: Unauthorized! Buka dashboard TokoPay -> Pengaturan -> KOSONGKAN kolom IP Whitelist, lalu salin ulang Secret Key (tanpa klik Renew) dan simpan di menu Pengaturan SmartKos.'
+          : `Koneksi TokoPay Gagal: ${reason}`;
+        return res.status(200).json({ success: false, message: msg });
       }
     } catch (error) {
       const apiErr = error.response?.data?.error_msg || error.message;
