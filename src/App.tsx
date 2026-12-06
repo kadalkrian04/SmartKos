@@ -325,6 +325,7 @@ function AppContent() {
   const [paymentTab, setPaymentTab] = useState<'pending' | 'history'>('pending');
   const [residentFloorFilter, setResidentFloorFilter] = useState<'all' | 'lt2' | 'lt3'>('all');
   const [selectedRoomId, setSelectedRoomId] = useState<number | null>(null);
+  const [isChoosingRoom, setIsChoosingRoom] = useState(false);
 
   const [testWaPhone, setTestWaPhone] = useState('');
 
@@ -469,7 +470,7 @@ function AppContent() {
     }, 4000);
 
     return () => clearInterval(realTimeInterval);
-  }, [currentUser, view]);
+  }, [currentUser?.id, currentUser?.room_id, view]);
 
   useEffect(() => {
     let intervalId: any;
@@ -762,13 +763,17 @@ function AppContent() {
   };
 
   const handleChooseRoom = async (roomId: number) => {
+    if (isChoosingRoom) return;
+    setIsChoosingRoom(true);
     try {
       const response = await axios.post('/api/users?action=choose-room', { userId: currentUser?.id, roomId });
       if (response.data.success) {
         showToast('Kamar dipesan! Segera lunasi tagihan.', 'success');
-        setCurrentUser({ ...currentUser, room_id: roomId }); fetchDashboardData();
+        setCurrentUser((prev: any) => prev ? { ...prev, room_id: roomId } : prev);
+        fetchDashboardData(false, true);
       } else { showToast(response.data.message, 'error'); }
     } catch (error) { showToast('Gagal memproses kamar. Coba lagi.', 'error'); }
+    finally { setIsChoosingRoom(false); }
   };
 
   const handleSaveAdminUser = async (e: any) => {
@@ -3951,10 +3956,10 @@ function AppContent() {
                          }
                          handleChooseRoom(selectedRoomId);
                        }}
-                       disabled={isLoading || !selectedRoomId}
+                       disabled={isChoosingRoom || !selectedRoomId}
                        className="py-3 px-5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs sm:text-sm shadow-md transition disabled:opacity-40 cursor-pointer text-center"
                      >
-                       Pilih Kamar Ini
+                       {isChoosingRoom ? 'Memproses...' : 'Pilih Kamar Ini'}
                      </button>
                    </div>
                  </div>
