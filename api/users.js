@@ -1,10 +1,53 @@
 import { sql } from '@vercel/postgres';
 
+const INDO_MONTHS = [
+  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+];
+
+function getIndoMonthYearWIB() {
+  const nowWIB = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
+  return `${INDO_MONTHS[nowWIB.getMonth()]} ${nowWIB.getFullYear()}`;
+}
+
 export default async function handler(req, res) {
   try {
+    // Auto-migrasi kolom dokumen identitas (Foto Wajah, KTP, KK) dan persetujuan peraturan kos
+    try {
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_face TEXT DEFAULT ''`;
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_ktp TEXT DEFAULT ''`;
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_kk TEXT DEFAULT ''`;
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS agreed_rules BOOLEAN DEFAULT false`;
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS agreed_rules_at TIMESTAMP DEFAULT NULL`;
+    } catch (migErr) {}
+
     if (req.method === 'GET') {
+      const action = req.query.action;
+
+      // Ambil foto dokumen lengkap untuk 1 user spesifik (saat admin/user membuka detail)
+      if (action === 'documents' && req.query.userId) {
+        const docRes = await sql`
+          SELECT id, name, username, photo_face, photo_ktp, photo_kk, agreed_rules, agreed_rules_at
+          FROM users
+          WHERE id = ${req.query.userId}
+        `;
+        if (docRes.rows.length === 0) {
+          return res.status(404).json({ success: false, message: 'User tidak ditemukan' });
+        }
+        return res.status(200).json({ success: true, documents: docRes.rows[0] });
+      }
+
       // Urutkan akun baru terdaftar (id terbaru) di paling atas
-      const { rows } = await sql`SELECT * FROM users ORDER BY id DESC`;
+      const { rows } = await sql`
+        SELECT 
+          id, role, name, username, room_id, active_until, is_fingerprint_active, fingerprint_id, 
+          address, email, phone, created_at, agreed_rules, agreed_rules_at,
+          (LENGTH(COALESCE(photo_face, '')) > 10) AS has_face,
+          (LENGTH(COALESCE(photo_ktp, '')) > 10) AS has_ktp,
+          (LENGTH(COALESCE(photo_kk, '')) > 10) AS has_kk
+        FROM users 
+        ORDER BY id DESC
+      `;
       return res.status(200).json(Array.isArray(rows) ? rows : []);
     }
 
@@ -12,7 +55,42 @@ export default async function handler(req, res) {
       const action = req.query.action;
       const { userId, roomId } = req.body;
 
-      // 1. Aksi Admin Membuat Pengguna Baru Secara Manual
+      // 1. Upload Dokumen Identitas (Foto Wajah, Foto KTP, Foto Kartu Keluarga)
+      if (action === 'upload-documents') {
+        const { photo_face, photo_ktp, photo_kk } = req.body;
+        if (!userId) {
+          return res.status(400).json({ success: false, message: 'User ID wajib disertakan' });
+        }
+
+        if (photo_face !== undefined && photo_face !== null && photo_face !== '') {
+          await sql`UPDATE users SET photo_face = ${photo_face} WHERE id = ${userId}`;
+        }
+        if (photo_ktp !== undefined && photo_ktp !== null && photo_ktp !== '') {
+          await sql`UPDATE users SET photo_ktp = ${photo_ktp} WHERE id = ${userId}`;
+        }
+        if (photo_kk !== undefined && photo_kk !== null && photo_kk !== '') {
+          await sql`UPDATE users SET photo_kk = ${photo_kk} WHERE id = ${userId}`;
+        }
+
+        await sql`INSERT INTO logs (user_id, action) VALUES (${userId}, 'Mengunggah dokumen identitas (Foto Wajah / KTP / KK)')`;
+        return res.status(200).json({ success: true, message: 'Dokumen identitas berhasil disimpan!' });
+      }
+
+      // 2. Persetujuan Undang-Undang & Peraturan Kos oleh Penghuni
+      if (action === 'agree-rules') {
+        if (!userId) {
+          return res.status(400).json({ success: false, message: 'User ID wajib disertakan' });
+        }
+        await sql`
+          UPDATE users 
+          SET agreed_rules = true, agreed_rules_at = NOW() 
+          WHERE id = ${userId}
+        `;
+        await sql`INSERT INTO logs (user_id, action) VALUES (${userId}, 'Menyetujui Undang-Undang & Peraturan Tata Tertib Kos')`;
+        return res.status(200).json({ success: true, message: 'Terima kasih! Anda telah menyetujui Peraturan & Undang-Undang Kos.' });
+      }
+
+      // 3. Aksi Admin Membuat Pengguna Baru Secara Manual
       if (action === 'admin-create') {
         const { name, username, password, address, email, phone, room_id } = req.body;
         if (!name || !username) {
@@ -45,6 +123,7 @@ export default async function handler(req, res) {
         return res.status(200).json({ success: true, message: 'Pengguna baru berhasil ditambahkan' });
       }
 
+      // 4. Penghuni Memilih Kamar
       if (action === 'choose-room') {
         const roomRes = await sql`SELECT price, number FROM rooms WHERE id = ${roomId}`;
         if (roomRes.rows.length === 0) {
@@ -56,13 +135,15 @@ export default async function handler(req, res) {
         await sql`UPDATE rooms SET status = 'occupied', resident_id = ${userId} WHERE id = ${roomId}`;
 
         const refId = `ADIBKOS-${userId}-${Math.floor(Date.now() / 1000)}`;
+        const monthLabel = getIndoMonthYearWIB();
+
         await sql`
           INSERT INTO bills (user_id, nominal, month, due_date, ref_id, payment_method, status)
           VALUES (
             ${userId}, 
             ${room.price}, 
-            TO_CHAR(CURRENT_DATE, 'Month YYYY'), 
-            CURRENT_DATE, 
+            ${monthLabel}, 
+            (NOW() AT TIME ZONE 'Asia/Jakarta')::date, 
             ${refId}, 
             'QRIS', 
             'pending'
@@ -73,6 +154,7 @@ export default async function handler(req, res) {
         return res.status(200).json({ success: true, message: 'Kamar berhasil dipilih' });
       }
 
+      // 5. Mulai Rekam Sidik Jari di Alat
       if (action === 'start-enroll') {
         const userRes = await sql`SELECT room_id FROM users WHERE id = ${userId}`;
         const roomIdVal = userRes.rows[0]?.room_id;
@@ -88,6 +170,7 @@ export default async function handler(req, res) {
         return res.status(200).json({ success: true, message: 'Mode rekam sidik jari diaktifkan' });
       }
 
+      // 6. Batalkan Rekam Sidik Jari
       if (action === 'cancel-enroll') {
         await sql`
           UPDATE rooms 
@@ -101,7 +184,7 @@ export default async function handler(req, res) {
     if (req.method === 'PUT') {
       const { userId, fingerprint_id, is_fingerprint_active, room_id, name, username, phone, email, address, password } = req.body;
 
-      // 1. Update Profil Pengguna Lengkap oleh Admin
+      // Update Profil Pengguna Lengkap oleh Admin
       if (name || username || phone !== undefined || email !== undefined || address !== undefined || room_id !== undefined || password) {
         if (password && password.trim() !== '') {
           await sql`

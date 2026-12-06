@@ -23,16 +23,18 @@ export default async function handler(req, res) {
     req.url.includes('qris') ? 'qris' : 'test'
   );
 
-  // 1. CALLBACK / WEBHOOK DARI TOKOPAY
+  // =========================================================================
+  // 1. CALLBACK / WEBHOOK OTOMATIS DARI TOKOPAY
+  // =========================================================================
   if (action === 'callback') {
     try {
       let payload = req.method === 'POST' ? req.body : req.query;
       if (typeof payload === 'string') {
-        try { payload = JSON.parse(payload); } catch(e) {}
+        try { payload = JSON.parse(payload); } catch (e) {}
       }
       const payloadString = JSON.stringify(payload || {});
 
-      // Deteksi channel / metode pembayaran yang dipakai pembeli
+      // Deteksi channel / e-wallet yang digunakan penghuni
       let rawMethod = 
         payload.issuer || 
         payload.brand || 
@@ -76,9 +78,23 @@ export default async function handler(req, res) {
       }
 
       const pLower = payloadString.toLowerCase();
-      const isSuccess = pLower.includes('success') || pLower.includes('sukses') || pLower.includes('paid') || pLower.includes('settlement') || payload.status === '1' || payload.status === 1 || payload.status === 'dibayar';
+      const isSuccess =
+        pLower.includes('success') ||
+        pLower.includes('sukses') ||
+        pLower.includes('paid') ||
+        pLower.includes('settlement') ||
+        payload.status === '1' ||
+        payload.status === 1 ||
+        payload.status === 'dibayar';
 
-      const ref_id = payload.ref_id || payload.reff_id || payload.trx_id || payload.reference || (payload.data && (payload.data.ref_id || payload.data.reff_id)) || req.query.ref_id || '';
+      const ref_id =
+        payload.ref_id ||
+        payload.reff_id ||
+        payload.trx_id ||
+        payload.reference ||
+        (payload.data && (payload.data.ref_id || payload.data.reff_id)) ||
+        req.query.ref_id ||
+        '';
 
       if (ref_id && isSuccess) {
         const updateBill = await sql`
@@ -94,7 +110,6 @@ export default async function handler(req, res) {
           const billNominal = paidBill.nominal;
 
           // Jatuh tempo mengikuti tanggal saat membayar (+1 bulan dari hari ini WIB)
-          // Contoh: Bayar tanggal 20 -> Jatuh tempo tanggal 20 bulan depan
           const nextCycleRes = await sql`
             SELECT ((NOW() AT TIME ZONE 'Asia/Jakarta')::date + INTERVAL '1 month')::date AS next_due_date
           `;
@@ -102,7 +117,7 @@ export default async function handler(req, res) {
           const nextMonthLabel = formatIndoMonthYear(nextDueDate);
           const nextDueDateFormatted = formatIndoFullDate(nextDueDate);
 
-          // Aktifkan akses kamar & sidik jari hingga jatuh tempo bulan depan
+          // Aktifkan akses kamar & sensor sidik jari hingga jatuh tempo bulan depan
           await sql`
             UPDATE users 
             SET is_fingerprint_active = true, 
@@ -111,7 +126,7 @@ export default async function handler(req, res) {
           `;
           await sql`INSERT INTO logs (user_id, action) VALUES (${userId}, ${'Pembayaran Lunas via ' + detectedMethod + ': ' + ref_id})`;
 
-          // Ambil data penghuni & tarif kamar untuk tagihan bulan depan
+          // Ambil data penghuni & kamar untuk pembuatan tagihan bulan depan
           const userQuery = await sql`
             SELECT u.name, u.phone, u.room_id, r.number AS room_number, r.price AS room_price
             FROM users u
@@ -120,7 +135,7 @@ export default async function handler(req, res) {
           `;
           const tenant = userQuery.rows[0];
 
-          // Buat otomatis tagihan bulan depan di database dengan jatuh tempo mengikuti tanggal bayar
+          // Buat otomatis tagihan bulan depan di database
           let nextBillData = null;
           if (tenant && tenant.room_id) {
             const existingPending = await sql`
@@ -164,7 +179,7 @@ export default async function handler(req, res) {
               const nowWIB = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
               const nowStr = `${String(nowWIB.getDate()).padStart(2, '0')} ${INDO_MONTHS[nowWIB.getMonth()]} ${nowWIB.getFullYear()}`;
 
-              // 1. KIRIM LANGSUNG (0 DETIK): STRUK PEMBAYARAN BERHASIL
+              // 1. Kirim langsung struk pembayaran berhasil
               const receiptMsg = 
 `🎉 *PEMBAYARAN SEWA BERHASIL - ADIBJAYAKOS*
 
@@ -199,9 +214,9 @@ Salam hangat,
 
               await sql`INSERT INTO logs (user_id, action) VALUES (${userId}, ${'Struk WA Otomatis Terkirim ke ' + tenant.phone})`;
 
-              // 2. JADWALKAN OTOMATIS 3 MENIT (180 DETIK): TAGIHAN BULAN DEPAN
+              // 2. Jadwalkan pengiriman tagihan bulan depan dalam 3 menit (180 detik)
               if (nextBillData) {
-                const delaySeconds = 180; // 3 menit setelah pembayaran
+                const delaySeconds = 180;
                 const scheduleUnix = Math.floor(Date.now() / 1000) + delaySeconds;
                 const dueFormatted = formatIndoFullDate(nextBillData.due_date);
 
@@ -252,13 +267,15 @@ Salam hangat,
         }
       }
       return res.status(200).json({ success: true, message: 'Laporan Diterima' });
-    } catch(e) {
-      try { await sql`INSERT INTO logs (user_id, action) VALUES (0, ${'WEBHOOK ERROR: ' + e.message})`; } catch(err){}
+    } catch (e) {
+      try { await sql`INSERT INTO logs (user_id, action) VALUES (0, ${'WEBHOOK ERROR: ' + e.message})`; } catch (err) {}
       return res.status(500).json({ success: false, message: e.message });
     }
   }
 
-  // 2. GENERATE QRIS TOKOPAY DENGAN FORMAT ADIBKOS
+  // =========================================================================
+  // 2. GENERATE QRIS TOKOPAY (ANTI-ERROR + FALLBACK CHANNEL)
+  // =========================================================================
   if (action === 'qris') {
     if (req.method !== 'POST') return res.status(405).send('Method Not Allowed');
     const { refId, nominal } = req.body;
@@ -266,12 +283,19 @@ Salam hangat,
       const dbSettings = await sql`SELECT key_name, key_value FROM settings`;
       let merchant = '', secret = '';
       dbSettings.rows.forEach(r => {
-        if(r.key_name === 'tokopay_merchant_id') merchant = r.key_value;
-        if(r.key_name === 'tokopay_secret_key') secret = r.key_value;
+        if (r.key_name === 'tokopay_merchant_id') merchant = (r.key_value || '').trim();
+        if (r.key_name === 'tokopay_secret_key') secret = (r.key_value || '').trim();
       });
 
+      if (!merchant || !secret) {
+        return res.status(200).json({ 
+          success: false, 
+          message: 'Merchant ID atau Secret Key TokoPay belum diisi oleh Admin di menu Pengaturan.' 
+        });
+      }
+
       const nominalBulat = Math.round(Number(nominal));
-      if (nominalBulat < 1000) {
+      if (isNaN(nominalBulat) || nominalBulat < 1000) {
         return res.status(200).json({ success: false, message: 'Minimal pembayaran QRIS TokoPay adalah Rp 1.000' });
       }
 
@@ -281,44 +305,87 @@ Salam hangat,
 
       await sql`UPDATE bills SET ref_id = ${freshRefId} WHERE ref_id = ${refId}`;
 
-      const url = `https://api.tokopay.id/v1/order?merchant=${merchant}&secret=${secret}&ref_id=${freshRefId}&nominal=${nominalBulat}&metode=QRIS`;
-      const { data } = await axios.get(url);
+      const requestTokoPay = async (metodeCode) => {
+        const url = `https://api.tokopay.id/v1/order?merchant=${encodeURIComponent(merchant)}&secret=${encodeURIComponent(secret)}&ref_id=${encodeURIComponent(freshRefId)}&nominal=${nominalBulat}&metode=${metodeCode}`;
+        const resTp = await axios.get(url, {
+          timeout: 12000,
+          headers: { 'Accept': 'application/json', 'User-Agent': 'SmartKos-App/1.0' }
+        });
+        return resTp.data;
+      };
 
-      if (data && data.data && data.data.qr_link) {
-        return res.status(200).json({ success: true, qr_url: data.data.qr_link, new_ref_id: freshRefId });
+      let data = await requestTokoPay('QRIS');
+
+      // Fallback otomatis ke QRISREALTIME jika channel QRIS standar tidak mengembalikan QR
+      if (!data || !data.data || (!data.data.qr_link && !data.data.qr_string)) {
+        const fallbackData = await requestTokoPay('QRISREALTIME').catch(() => null);
+        if (fallbackData && fallbackData.data && (fallbackData.data.qr_link || fallbackData.data.qr_string)) {
+          data = fallbackData;
+        }
+      }
+
+      if (data && data.data && (data.data.qr_link || data.data.qr_string)) {
+        const qrImageUrl = data.data.qr_link 
+          ? data.data.qr_link 
+          : `https://api.qrserver.com/v1/create-qr-code/?size=350x350&data=${encodeURIComponent(data.data.qr_string)}`;
+
+        return res.status(200).json({ 
+          success: true, 
+          qr_url: qrImageUrl, 
+          pay_url: data.data.pay_url || null,
+          new_ref_id: freshRefId 
+        });
       } else {
-        return res.status(200).json({ success: false, message: data.error_msg || 'QR gagal diproses TokoPay' });
+        const errDetail = data?.error_msg || data?.message || 'Kredensial TokoPay ditolak atau channel sedang gangguan';
+        await sql`INSERT INTO logs (user_id, action) VALUES (${userId}, ${'TokoPay QRIS Error: ' + errDetail})`;
+        return res.status(200).json({ success: false, message: `TokoPay: ${errDetail}` });
       }
     } catch (error) {
-      return res.status(500).json({ success: false, message: error.message });
+      const apiErr = error.response?.data?.error_msg || error.response?.data?.message || error.message;
+      return res.status(200).json({ success: false, message: 'Gagal terhubung ke TokoPay: ' + apiErr });
     }
   }
 
-  // 3. TES KONEKSI TOKOPAY
+  // =========================================================================
+  // 3. TES KONEKSI API TOKOPAY
+  // =========================================================================
   if (action === 'test') {
     try {
       const dbSettings = await sql`SELECT key_name, key_value FROM settings`;
       let merchant = '', secret = '';
       dbSettings.rows.forEach(r => {
-        if(r.key_name === 'tokopay_merchant_id') merchant = r.key_value;
-        if(r.key_name === 'tokopay_secret_key') secret = r.key_value;
+        if (r.key_name === 'tokopay_merchant_id') merchant = (r.key_value || '').trim();
+        if (r.key_name === 'tokopay_secret_key') secret = (r.key_value || '').trim();
       });
 
       if (!merchant || !secret) {
-        return res.status(200).json({ success: false, message: 'Merchant ID atau Secret Key kosong!' });
+        return res.status(200).json({ success: false, message: 'Merchant ID atau Secret Key TokoPay masih kosong!' });
       }
 
       const refId = 'ADIBKOS-TEST-' + Math.floor(Date.now() / 1000);
-      const url = `https://api.tokopay.id/v1/order?merchant=${merchant}&secret=${secret}&ref_id=${refId}&nominal=1000&metode=QRIS`;
-      const { data } = await axios.get(url);
+      const testOrder = async (metodeCode) => {
+        const url = `https://api.tokopay.id/v1/order?merchant=${encodeURIComponent(merchant)}&secret=${encodeURIComponent(secret)}&ref_id=${encodeURIComponent(refId)}&nominal=1000&metode=${metodeCode}`;
+        const resTp = await axios.get(url, { timeout: 12000 });
+        return resTp.data;
+      };
 
-      if (data && data.data && data.data.qr_link) {
+      let data = await testOrder('QRIS');
+      if (!data || !data.data || (!data.data.qr_link && !data.data.qr_string)) {
+        const fallback = await testOrder('QRISREALTIME').catch(() => null);
+        if (fallback && fallback.data && (fallback.data.qr_link || fallback.data.qr_string)) {
+          data = fallback;
+        }
+      }
+
+      if (data && data.data && (data.data.qr_link || data.data.qr_string)) {
         return res.status(200).json({ success: true, message: 'Sukses! API TokoPay terhubung dan QRIS berhasil digenerate.' });
       } else {
-        return res.status(200).json({ success: false, message: 'Koneksi gagal! Silakan cek kembali Merchant ID dan Secret Key Anda.' });
+        const reason = data?.error_msg || data?.message || 'Merchant ID / Secret Key tidak valid';
+        return res.status(200).json({ success: false, message: `Koneksi TokoPay Gagal: ${reason}` });
       }
     } catch (error) {
-      return res.status(500).json({ success: false, message: 'Server TokoPay Error: ' + error.message });
+      const apiErr = error.response?.data?.error_msg || error.message;
+      return res.status(200).json({ success: false, message: 'Server TokoPay Error: ' + apiErr });
     }
   }
 

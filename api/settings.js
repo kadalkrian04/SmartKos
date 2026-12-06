@@ -2,6 +2,7 @@ import { sql } from '@vercel/postgres';
 
 export default async function handler(req, res) {
   try {
+    // Pastikan tabel settings tersedia di database Neon
     await sql`
       CREATE TABLE IF NOT EXISTS settings (
         id SERIAL PRIMARY KEY,
@@ -10,6 +11,7 @@ export default async function handler(req, res) {
       )
     `;
 
+    // Ambil seluruh konfigurasi settings (TokoPay, Fonnte, dan Peraturan Kos)
     if (req.method === 'GET') {
       const { rows } = await sql`SELECT key_name, key_value FROM settings`;
       const config = {};
@@ -19,30 +21,42 @@ export default async function handler(req, res) {
       return res.status(200).json(config);
     }
 
+    // Simpan perubahan konfigurasi settings
     if (req.method === 'POST') {
-      const { merchant_id, secret_key, fonnte_token } = req.body;
+      const { merchant_id, secret_key, fonnte_token, kos_rules } = req.body;
 
       if (merchant_id !== undefined) {
+        const cleanMerchant = String(merchant_id).trim();
         await sql`
           INSERT INTO settings (key_name, key_value) 
-          VALUES ('tokopay_merchant_id', ${merchant_id})
-          ON CONFLICT (key_name) DO UPDATE SET key_value = ${merchant_id}
+          VALUES ('tokopay_merchant_id', ${cleanMerchant})
+          ON CONFLICT (key_name) DO UPDATE SET key_value = ${cleanMerchant}
         `;
       }
 
       if (secret_key !== undefined) {
+        const cleanSecret = String(secret_key).trim();
         await sql`
           INSERT INTO settings (key_name, key_value) 
-          VALUES ('tokopay_secret_key', ${secret_key})
-          ON CONFLICT (key_name) DO UPDATE SET key_value = ${secret_key}
+          VALUES ('tokopay_secret_key', ${cleanSecret})
+          ON CONFLICT (key_name) DO UPDATE SET key_value = ${cleanSecret}
         `;
       }
 
       if (fonnte_token !== undefined) {
+        const cleanFonnte = String(fonnte_token).trim();
         await sql`
           INSERT INTO settings (key_name, key_value) 
-          VALUES ('fonnte_token', ${fonnte_token.trim()})
-          ON CONFLICT (key_name) DO UPDATE SET key_value = ${fonnte_token.trim()}
+          VALUES ('fonnte_token', ${cleanFonnte})
+          ON CONFLICT (key_name) DO UPDATE SET key_value = ${cleanFonnte}
+        `;
+      }
+
+      if (kos_rules !== undefined) {
+        await sql`
+          INSERT INTO settings (key_name, key_value) 
+          VALUES ('kos_rules', ${String(kos_rules)})
+          ON CONFLICT (key_name) DO UPDATE SET key_value = ${String(kos_rules)}
         `;
       }
 
