@@ -335,6 +335,11 @@ function AppContent() {
   // State Peraturan & Undang-Undang Kos
   const [kosRulesText, setKosRulesText] = useState<string>(DEFAULT_KOS_RULES);
   const [isEditingRules, setIsEditingRules] = useState(false);
+  const [isAgreeingRules, setIsAgreeingRules] = useState(false);
+
+  // State Hitungan Mundur 10 Menit (600 detik) Pembayaran QRIS
+  const [qrisSecondsLeft, setQrisSecondsLeft] = useState<number>(600);
+  const [qrisExpired, setQrisExpired] = useState<boolean>(false);
 
   // State Upload & Pratinjau Dokumen Penghuni (Foto Wajah, Foto KTP, Foto KK)
   const [residentDocs, setResidentDocs] = useState<{ photo_face: string, photo_ktp: string, photo_kk: string }>({
@@ -462,7 +467,7 @@ function AppContent() {
   useEffect(() => {
     let intervalId: any;
 
-    if (paymentModal) {
+    if (paymentModal && !qrisExpired) {
       intervalId = setInterval(async () => {
         try {
           const response = await axios.get('/api/bills');
@@ -489,7 +494,33 @@ function AppContent() {
     }
 
     return () => { if (intervalId) clearInterval(intervalId); };
-  }, [paymentModal]);
+  }, [paymentModal, qrisExpired]);
+
+  // Hitungan mundur waktu pembayaran QRIS 10 menit (600 detik)
+  useEffect(() => {
+    if (!paymentModal || qrisExpired) return;
+
+    const timerId = setInterval(() => {
+      setQrisSecondsLeft((prev) => {
+        if (prev <= 1) {
+          clearInterval(timerId);
+          setQrisExpired(true);
+          showToast('Waktu pembayaran QRIS 10 menit telah habis. Pembayaran gagal.', 'error');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => clearInterval(timerId);
+  }, [paymentModal, qrisExpired]);
+
+  const formatCountdownMMSS = (totalSec: number) => {
+    const safeSec = Math.max(0, totalSec);
+    const mins = Math.floor(safeSec / 60);
+    const secs = safeSec % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
 
   const handleLogin = async (e: any) => {
     e.preventDefault();
@@ -855,11 +886,16 @@ function AppContent() {
     setPaymentModal(bill); 
     setQrisData(null);
     setQrisPayUrl(null);
+    setQrisSecondsLeft(600);
+    setQrisExpired(false);
     try {
       const response = await axios.post('/api/payment/qris', { refId: bill.ref_id, nominal: bill.nominal });
       if (response.data.success && response.data.qr_url) {
         setQrisData(response.data.qr_url);
         setQrisPayUrl(response.data.pay_url || null);
+        const initSec = response.data.expires_in_seconds ? Number(response.data.expires_in_seconds) : 600;
+        setQrisSecondsLeft(initSec > 0 ? initSec : 600);
+        setQrisExpired(false);
         if (response.data.new_ref_id) {
            setPaymentModal({...bill, ref_id: response.data.new_ref_id});
            fetchDashboardData();
@@ -992,18 +1028,27 @@ function AppContent() {
   };
 
   const handleAgreeKosRules = async () => {
-    setIsLoading(true);
+    if (!currentUser?.id) {
+      showToast('Sesi pengguna tidak ditemukan, silakan login ulang.', 'error');
+      return;
+    }
+    setIsAgreeingRules(true);
     try {
-      const res = await axios.post('/api/users?action=agree-rules', { userId: currentUser?.id });
-      if (res.data.success) {
-        setCurrentUser({ ...currentUser, agreed_rules: true, agreed_rules_at: new Date().toISOString() });
+      const res = await axios.post('/api/users?action=agree-rules', { userId: currentUser.id });
+      if (res.data?.success) {
+        const agreedAt = res.data.agreed_rules_at || new Date().toISOString();
+        const updated = { ...currentUser, agreed_rules: true, agreed_rules_at: agreedAt };
+        setCurrentUser(updated);
+        localStorage.setItem('smartkos_user', JSON.stringify(updated));
         showToast('Terima kasih! Persetujuan Peraturan Kos Anda telah tercatat.', 'success');
-        fetchDashboardData();
+        fetchDashboardData(false, true);
+      } else {
+        showToast(res.data?.message || 'Gagal menyimpan persetujuan', 'error');
       }
-    } catch (err) {
-      showToast('Gagal menyimpan persetujuan', 'error');
+    } catch (err: any) {
+      showToast(err.response?.data?.message || 'Gagal menyimpan persetujuan', 'error');
     } finally {
-      setIsLoading(false);
+      setIsAgreeingRules(false);
     }
   };
 
@@ -4156,10 +4201,10 @@ function AppContent() {
                 <button
                   type="button"
                   onClick={handleAgreeKosRules}
-                  disabled={isLoading}
-                  className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl font-bold text-xs sm:text-sm shadow-md transition flex items-center justify-center cursor-pointer"
+                  disabled={isAgreeingRules}
+                  className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl font-bold text-xs sm:text-sm shadow-md transition flex items-center justify-center cursor-pointer disabled:opacity-60"
                 >
-                  <CheckCircle size={16} className="mr-2" /> Saya Telah Membaca & Menyetujui Peraturan Kos
+                  <CheckCircle size={16} className="mr-2" /> {isAgreeingRules ? 'Menyimpan Persetujuan...' : 'Saya Telah Membaca & Menyetujui Peraturan Kos'}
                 </button>
               ) : (
                 <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl text-center text-xs text-emerald-800 font-semibold">
@@ -4298,10 +4343,28 @@ function AppContent() {
             <div className="bg-white p-5 rounded-3xl shadow-2xl w-full max-w-xs text-center border">
               <h3 className="text-base font-black mb-1">Scan QRIS (TokoPay)</h3>
               <p className="text-[11px] text-blue-600 font-mono font-bold mb-1 bg-blue-50 py-1 rounded-lg">{paymentModal.ref_id}</p>
-              <p className="text-sm font-black text-slate-800 mb-3">Rp {Number(paymentModal.nominal).toLocaleString('id-ID')}</p>
+              <p className="text-sm font-black text-slate-800 mb-2">Rp {Number(paymentModal.nominal).toLocaleString('id-ID')}</p>
+
+              {/* Hitungan Mundur 10 Menit */}
+              <div className={`mb-3 py-1.5 px-3 rounded-xl text-xs font-bold inline-flex items-center border ${
+                qrisExpired
+                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                  : qrisSecondsLeft <= 60
+                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                    : 'bg-slate-50 text-slate-700 border-slate-200'
+              }`}>
+                <Clock size={13} className="mr-1.5" />
+                {qrisExpired ? 'Waktu Habis (00:00)' : `Sisa Waktu: ${formatCountdownMMSS(qrisSecondsLeft)}`}
+              </div>
               
               <div className="bg-slate-100 p-2 rounded-2xl mb-3 min-h-[220px] flex justify-center items-center border-2 border-dashed border-slate-300">
-                 {qrisData ? (
+                 {qrisExpired ? (
+                   <div className="text-rose-600 font-bold flex flex-col items-center text-xs p-3">
+                     <XCircle className="mb-2 text-rose-500" size={32}/>
+                     <span>Waktu Pembayaran Habis</span>
+                     <span className="text-[10px] text-rose-500 font-medium mt-1">Pembayaran gagal karena melebihi batas waktu 10 menit.</span>
+                   </div>
+                 ) : qrisData ? (
                    <img src={qrisData} alt="QRIS" className="w-full rounded-xl shadow-xs" />
                  ) : (
                    <div className="text-slate-500 font-bold flex flex-col items-center text-xs">
@@ -4310,18 +4373,28 @@ function AppContent() {
                  )}
               </div>
 
-              {qrisPayUrl && (
-                <a
-                  href={qrisPayUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="w-full py-2.5 mb-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs transition flex items-center justify-center shadow-xs"
+              {qrisExpired ? (
+                <button
+                  type="button"
+                  onClick={() => handlePayQRIS(paymentModal)}
+                  className="w-full py-2.5 mb-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs transition flex items-center justify-center shadow-xs cursor-pointer"
                 >
-                  <ExternalLink size={13} className="mr-1.5" /> Buka Link Bayar TokoPay
-                </a>
+                  <RefreshCcw size={13} className="mr-1.5" /> Buat Ulang QRIS (10 Menit)
+                </button>
+              ) : (
+                qrisPayUrl && (
+                  <a
+                    href={qrisPayUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="w-full py-2.5 mb-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs transition flex items-center justify-center shadow-xs"
+                  >
+                    <ExternalLink size={13} className="mr-1.5" /> Buka Link Bayar TokoPay
+                  </a>
+                )
               )}
 
-              <p className="text-[10px] text-slate-400 mb-3">Dapat dibayar via DANA, GoPay, ShopeePay, BCA, Livin, dll.</p>
+              <p className="text-[10px] text-slate-400 mb-3">Batas waktu scan & bayar QRIS adalah 10 menit.</p>
 
               <button
                 type="button"

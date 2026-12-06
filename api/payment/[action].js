@@ -90,7 +90,7 @@ async function createTokoPayOrder({ merchant, secret, refId, nominal, metode }) 
       .update(`${merchant}:${secret}:${refId}`)
       .digest('hex');
 
-    const expiredTs = Math.floor(Date.now() / 1000) + 86400; // Berlaku 24 jam
+    const expiredTs = Math.floor(Date.now() / 1000) + 600; // Berlaku 10 menit (600 detik)
 
     const postBody = {
       merchant_id: merchant,
@@ -497,7 +497,8 @@ Salam hangat,
           success: true,
           qr_url: qrImageUrl,
           pay_url: tpData.pay_url || null,
-          new_ref_id: freshRefId
+          new_ref_id: freshRefId,
+          expires_in_seconds: 600
         });
       } else {
         const errDetail = orderRes.errorMsg || 'Unauthorized';

@@ -133,16 +133,23 @@ export default async function handler(req, res) {
 
       // 2. Persetujuan Undang-Undang & Peraturan Kos oleh Penghuni
       if (action === 'agree-rules') {
-        if (!userId) {
-          return res.status(400).json({ success: false, message: 'User ID wajib disertakan' });
+        const targetUid = parseInt(userId, 10);
+        if (!targetUid || isNaN(targetUid)) {
+          return res.status(400).json({ success: false, message: 'User ID tidak valid' });
         }
-        await sql`
+        const updateRules = await sql`
           UPDATE users 
           SET agreed_rules = true, agreed_rules_at = NOW() 
-          WHERE id = ${userId}
+          WHERE id = ${targetUid}
+          RETURNING id, agreed_rules, agreed_rules_at
         `;
-        await sql`INSERT INTO logs (user_id, action) VALUES (${userId}, 'Menyetujui Undang-Undang & Peraturan Tata Tertib Kos')`;
-        return res.status(200).json({ success: true, message: 'Terima kasih! Anda telah menyetujui Peraturan & Undang-Undang Kos.' });
+        await sql`INSERT INTO logs (user_id, action) VALUES (${targetUid}, 'Menyetujui Undang-Undang & Peraturan Tata Tertib Kos')`;
+        return res.status(200).json({ 
+          success: true, 
+          message: 'Terima kasih! Anda telah menyetujui Peraturan & Undang-Undang Kos.',
+          agreed_rules: true,
+          agreed_rules_at: updateRules.rows[0]?.agreed_rules_at || new Date().toISOString()
+        });
       }
 
       // 3. Aksi Admin Membuat Pengguna Baru Secara Manual
