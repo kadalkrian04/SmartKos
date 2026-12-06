@@ -6,7 +6,8 @@ import {
   Home, Calendar, UserCheck, Receipt, Phone, Clock,
   BarChart3, Printer, Search, Wallet, FileSpreadsheet, Download,
   Smartphone, Banknote, User, Mail, MapPin, UserPlus, Lock, Unlock, X, Sparkles,
-  MessageSquare, Send, Menu, Scale, Camera, Image as ImageIcon, FileCheck, ExternalLink, Upload
+  MessageSquare, Send, Menu, Scale, Camera, Image as ImageIcon, FileCheck, ExternalLink, Upload,
+  Eye, EyeOff, ZoomIn
 } from 'lucide-react';
 import axios from 'axios';
 
@@ -350,6 +351,12 @@ function AppContent() {
   const [docViewModal, setDocViewModal] = useState<any | null>(null);
   const [isLoadingDocs, setIsLoadingDocs] = useState(false);
   const [savingDocField, setSavingDocField] = useState<string | null>(null);
+  const [visiblePasswords, setVisiblePasswords] = useState<Record<number, boolean>>({});
+  const [zoomedDoc, setZoomedDoc] = useState<{ src: string, label: string } | null>(null);
+
+  const togglePasswordVisibility = (userId: number) => {
+    setVisiblePasswords(prev => ({ ...prev, [userId]: !prev[userId] }));
+  };
   const [reportStartDate, setReportStartDate] = useState(() => {
     const d = new Date();
     d.setDate(1);
@@ -2400,15 +2407,31 @@ function AppContent() {
                             {u.agreed_rules ? 'Sudah Setuju' : 'Belum Setuju'}
                           </span>
                         </div>
+                        <div className="flex justify-between items-center text-[11px] pt-1 border-t border-slate-200/70">
+                          <span className="text-slate-400">Password:</span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono font-bold text-slate-700">
+                              {visiblePasswords[u.id] ? (u.password || '-') : '••••••••'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => togglePasswordVisibility(u.id)}
+                              className="text-slate-400 hover:text-blue-600 transition cursor-pointer"
+                              title={visiblePasswords[u.id] ? 'Sembunyikan Password' : 'Lihat Password'}
+                            >
+                              {visiblePasswords[u.id] ? <EyeOff size={13} /> : <Eye size={13} />}
+                            </button>
+                          </div>
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-2 gap-2 pt-1">
                         <button
                           type="button"
                           onClick={() => fetchUserDocuments(u.id, u)}
-                          className="py-2 px-2 rounded-xl text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200 text-center cursor-pointer"
+                          className="py-2 px-2 rounded-xl text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200 text-center cursor-pointer flex items-center justify-center gap-1"
                         >
-                          Dokumen ({docCount}/3)
+                          <ImageIcon size={12} /> Lihat Dokumen ({docCount}/3)
                         </button>
                         <button
                           type="button"
@@ -2490,6 +2513,19 @@ function AppContent() {
                                     )}
                                   </div>
                                   <span className="text-[11px] text-slate-400 font-mono block">@{u.username}</span>
+                                  <div className="flex items-center gap-1.5 mt-0.5">
+                                    <span className="text-[11px] text-slate-500 font-mono">
+                                      Pass: <strong className="text-slate-700">{visiblePasswords[u.id] ? (u.password || '-') : '••••••••'}</strong>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => togglePasswordVisibility(u.id)}
+                                      className="text-slate-400 hover:text-blue-600 transition cursor-pointer"
+                                      title={visiblePasswords[u.id] ? 'Sembunyikan Password' : 'Lihat Password'}
+                                    >
+                                      {visiblePasswords[u.id] ? <EyeOff size={12} /> : <Eye size={12} />}
+                                    </button>
+                                  </div>
                                 </div>
                               </div>
                             </td>
@@ -2567,6 +2603,15 @@ function AppContent() {
 
                             <td className="p-3.5 text-center">
                               <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => fetchUserDocuments(u.id, u)}
+                                  className="p-1.5 rounded-lg bg-amber-50 text-amber-600 border border-amber-200 hover:bg-amber-100 transition cursor-pointer"
+                                  title="Lihat Foto Profil, Foto KTP & Foto KK"
+                                >
+                                  <ImageIcon size={14} />
+                                </button>
+
                                 <button
                                   type="button"
                                   onClick={() => handleToggleUserAccess(u)}
@@ -3556,6 +3601,12 @@ function AppContent() {
                   <label className="block font-bold text-slate-700 mb-1">
                     {adminUserModal.type === 'add' ? 'Password Akun' : 'Ganti Password (Opsional)'}
                   </label>
+                  {adminUserModal.type === 'edit' && (
+                    <div className="mb-1.5 px-2.5 py-1.5 bg-slate-100 border border-slate-200 rounded-lg text-[11px] text-slate-600 flex items-center justify-between">
+                      <span>Password saat ini:</span>
+                      <strong className="font-mono text-slate-800">{adminUserModal.data?.password || '-'}</strong>
+                    </div>
+                  )}
                   <input
                     type="password"
                     name="password"
@@ -3631,7 +3682,7 @@ function AppContent() {
                   <h3 className="font-black text-slate-800 text-base sm:text-lg flex items-center">
                     <FileCheck className="mr-2 text-blue-600" size={22} /> Dokumen Identitas: {docViewModal.user?.name}
                   </h3>
-                  <p className="text-xs text-slate-500">Foto Wajah (Selfie), Foto e-KTP, dan Foto Kartu Keluarga (KK)</p>
+                  <p className="text-xs text-slate-500">Klik gambar untuk memperbesar Foto Wajah, Foto e-KTP, atau Foto Kartu Keluarga</p>
                 </div>
                 <button
                   type="button"
@@ -3661,9 +3712,20 @@ function AppContent() {
                             <span className="text-[10px] font-bold text-emerald-600">✓ Tersimpan</span>
                           ) : null}
                         </div>
-                        <div className="h-44 bg-white rounded-lg border border-dashed border-slate-300 flex items-center justify-center overflow-hidden mb-2">
+                        <div
+                          onClick={() => imgSrc && setZoomedDoc({ src: imgSrc, label: `${item.label} — ${docViewModal.user?.name || ''}` })}
+                          className={`h-44 bg-white rounded-lg border border-dashed border-slate-300 flex items-center justify-center overflow-hidden mb-2 relative group ${imgSrc ? 'cursor-zoom-in' : ''}`}
+                          title={imgSrc ? 'Klik untuk memperbesar gambar' : ''}
+                        >
                           {imgSrc ? (
-                            <img src={imgSrc} alt={item.label} className="w-full h-full object-contain" />
+                            <>
+                              <img src={imgSrc} alt={item.label} className="w-full h-full object-contain" />
+                              <div className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/30 transition flex items-center justify-center">
+                                <span className="opacity-0 group-hover:opacity-100 transition bg-slate-900/80 text-white text-[10px] font-bold px-2.5 py-1 rounded-full flex items-center gap-1">
+                                  <ZoomIn size={12} /> Perbesar
+                                </span>
+                              </div>
+                            </>
                           ) : (
                             <div className="text-center text-slate-400 p-3">
                               <ImageIcon size={28} className="mx-auto mb-1 opacity-50" />
@@ -3673,6 +3735,16 @@ function AppContent() {
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5">
+                        {imgSrc && (
+                          <button
+                            type="button"
+                            onClick={() => setZoomedDoc({ src: imgSrc, label: `${item.label} — ${docViewModal.user?.name || ''}` })}
+                            className="p-1.5 bg-slate-800 hover:bg-slate-900 text-white rounded-lg cursor-pointer"
+                            title="Perbesar Gambar"
+                          >
+                            <ZoomIn size={14} />
+                          </button>
+                        )}
                         <label className="flex-1 py-1.5 px-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-[11px] font-bold text-center cursor-pointer">
                           {isSavingThis ? 'Mengunggah...' : 'Ganti / Upload'}
                           <input
@@ -3707,6 +3779,46 @@ function AppContent() {
                 >
                   Selesai & Tutup
                 </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* MODAL PERBESAR GAMBAR DOKUMEN (LIGHTBOX ZOOM) */}
+        {zoomedDoc && (
+          <div
+            onClick={() => setZoomedDoc(null)}
+            className="fixed inset-0 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 z-[60]"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl border border-slate-700"
+            >
+              <div className="px-4 py-3 bg-slate-900 text-white flex justify-between items-center">
+                <span className="font-bold text-xs sm:text-sm truncate pr-4">{zoomedDoc.label}</span>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={zoomedDoc.src}
+                    download="dokumen_penghuni.jpg"
+                    className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1"
+                  >
+                    <Download size={13} /> Unduh
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setZoomedDoc(null)}
+                    className="p-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-lg cursor-pointer"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              </div>
+              <div className="p-4 bg-slate-100 flex items-center justify-center overflow-auto flex-1">
+                <img
+                  src={zoomedDoc.src}
+                  alt={zoomedDoc.label}
+                  className="max-w-full max-h-[78vh] object-contain rounded-lg shadow-md"
+                />
               </div>
             </div>
           </div>
@@ -3856,19 +3968,19 @@ function AppContent() {
                      <div className="inline-flex bg-slate-100 p-1 rounded-xl text-xs font-bold">
                        <button 
                          onClick={() => setResidentFloorFilter('all')}
-                         className={`px-2.5 py-1 rounded-lg text-xs transition ${residentFloorFilter === 'all' ? 'bg-white text-slate-800 shadow-xs' : 'text-slate-500'}`}
+                         className={`px-2.5 py-1 rounded-lg text-xs transition cursor-pointer ${residentFloorFilter === 'all' ? 'bg-white text-slate-800 shadow-xs' : 'text-slate-500'}`}
                        >
                          Semua
                        </button>
                        <button 
                          onClick={() => setResidentFloorFilter('lt2')}
-                         className={`px-2.5 py-1 rounded-lg text-xs transition ${residentFloorFilter === 'lt2' ? 'bg-white text-slate-800 shadow-xs' : 'text-slate-500'}`}
+                         className={`px-2.5 py-1 rounded-lg text-xs transition cursor-pointer ${residentFloorFilter === 'lt2' ? 'bg-white text-slate-800 shadow-xs' : 'text-slate-500'}`}
                        >
                          Lt 2
                        </button>
                        <button 
                          onClick={() => setResidentFloorFilter('lt3')}
-                         className={`px-2.5 py-1 rounded-lg text-xs transition ${residentFloorFilter === 'lt3' ? 'bg-white text-slate-800 shadow-xs' : 'text-slate-500'}`}
+                         className={`px-2.5 py-1 rounded-lg text-xs transition cursor-pointer ${residentFloorFilter === 'lt3' ? 'bg-white text-slate-800 shadow-xs' : 'text-slate-500'}`}
                        >
                          Lt 3
                        </button>
@@ -3880,43 +3992,24 @@ function AppContent() {
                        const isSelected = selectedRoomId === room.id;
                        const floor = getRoomFloor(room) === 3 ? 'Lt 3' : 'Lt 2';
                        return (
-                         <div
+                         <button
                            key={room.id}
+                           type="button"
                            onClick={() => setSelectedRoomId(room.id)}
                            className={`p-2.5 rounded-xl border text-center transition cursor-pointer flex flex-col justify-between ${
-                             isSelected 
-                               ? 'border-blue-600 bg-blue-50 shadow-sm ring-2 ring-blue-500/20' 
-                               : 'border-slate-200 bg-white hover:border-blue-300'
+                             isSelected
+                               ? 'bg-blue-600 text-white border-blue-600 shadow-md ring-2 ring-blue-300'
+                               : 'bg-white hover:bg-blue-50 text-slate-800 border-slate-200'
                            }`}
                          >
-                           <div>
-                             <div className="flex justify-between items-center text-[9px] text-slate-400 font-semibold mb-0.5">
-                               <span>{floor}</span>
-                               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                             </div>
-                             <div className="text-base font-black text-slate-800 leading-tight">
-                               {room.number}
-                             </div>
-                           </div>
-                           <div className="mt-1.5 pt-1.5 border-t border-slate-100">
-                             <div className="text-[10px] font-bold text-blue-600 mb-1">
-                               Rp {(Number(room.price) / 1000)}rb
-                             </div>
-                             <button
-                               type="button"
-                               onClick={(e) => {
-                                 e.stopPropagation();
-                                 handleChooseRoom(room.id);
-                               }}
-                               disabled={isLoading}
-                               className={`w-full py-1 rounded-lg text-[10px] font-bold transition ${
-                                 isSelected ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700'
-                               }`}
-                             >
-                               Pilih
-                             </button>
-                           </div>
-                         </div>
+                           <span className={`text-[9px] font-bold uppercase ${isSelected ? 'text-blue-100' : 'text-slate-400'}`}>
+                             {floor}
+                           </span>
+                           <span className="font-black text-base my-0.5">{room.number}</span>
+                           <span className={`text-[10px] font-semibold truncate ${isSelected ? 'text-blue-100' : 'text-blue-600'}`}>
+                             Rp {Math.round((Number(room.price) || 0) / 1000)}rb
+                           </span>
+                         </button>
                        );
                      })}
                    </div>
@@ -3924,259 +4017,252 @@ function AppContent() {
                </div>
              ) : (
                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
-                <div className="bg-white p-5 sm:p-6 rounded-2xl shadow-sm border border-slate-200 flex flex-col">
-                  <h3 className="text-base sm:text-lg font-bold mb-3 flex items-center border-b pb-3">
-                    <CreditCard className="mr-2 text-blue-600" size={20}/> Tagihan Sewa Kamar
-                  </h3>
-                  {pendingBill ? (
-                    <div className="text-center pt-2 flex-1 flex flex-col justify-center">
-                      <div>
-                        {isActive ? (
-                          <span className="text-blue-700 font-bold bg-blue-50 border border-blue-200 px-3 py-1 rounded-full text-xs mb-2 inline-block">
-                            Tagihan Bulan Depan ({pendingBill.month})
-                          </span>
-                        ) : (
-                          <span className="text-red-600 font-bold bg-red-100 px-3 py-1 rounded-full text-xs mb-2 inline-block">
-                            Belum Lunas
-                          </span>
-                        )}
-                        <h2 className="text-3xl sm:text-4xl font-black text-slate-800 my-3">Rp {Number(pendingBill.nominal).toLocaleString('id-ID')}</h2>
-                        <p className="text-xs font-mono font-bold text-slate-500 mb-1">Invoice: {pendingBill.ref_id}</p>
-                        <p className="text-xs text-slate-500 mb-5">Jatuh Tempo: {formatDueDate(pendingBill.due_date)}</p>
-                        <button onClick={() => handlePayQRIS(pendingBill)} className="w-full bg-slate-900 hover:bg-blue-600 text-white py-3.5 rounded-xl font-bold transition shadow-lg cursor-pointer text-sm">
-                          {isActive ? 'Bayar Lebih Awal (QRIS)' : 'Bayar dengan QRIS'}
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="text-center py-6 flex-1 flex flex-col justify-center">
-                      <CheckCircle size={48} className="text-green-500 mx-auto mb-3" />
-                      <span className="text-green-700 font-black text-lg block">Semua Tagihan Lunas</span>
-                      <p className="text-slate-500 mt-1 text-xs">Terima kasih telah membayar tepat waktu.</p>
-                    </div>
-                  )}
-                </div>
+                 <div className="bg-white p-5 sm:p-6 rounded-2xl shadow-sm border border-slate-200 flex flex-col">
+                   <h3 className="text-base sm:text-lg font-bold mb-4 flex items-center border-b pb-3">
+                     <CreditCard className="mr-2 text-blue-600" size={20}/> Tagihan Sewa Kamar
+                   </h3>
+                   {pendingBill ? (
+                     <div className="text-center pt-2 flex-1 flex flex-col justify-center">
+                       <div>
+                         {isActive ? (
+                           <span className="text-blue-700 font-bold bg-blue-50 border border-blue-200 px-3 py-1 rounded-full text-xs mb-2 inline-block">
+                             Tagihan Bulan Depan ({pendingBill.month})
+                           </span>
+                         ) : (
+                           <span className="text-red-600 font-bold bg-red-100 px-3 py-1 rounded-full text-xs mb-2 inline-block">
+                             Belum Lunas
+                           </span>
+                         )}
+                         <h2 className="text-3xl sm:text-4xl font-black text-slate-800 my-3">
+                           Rp {Number(pendingBill.nominal).toLocaleString('id-ID')}
+                         </h2>
+                         <p className="text-xs text-slate-500 mb-1 font-mono">
+                           Invoice: <strong>{pendingBill.ref_id}</strong>
+                         </p>
+                         <p className="text-xs text-slate-500 mb-5">
+                           Jatuh Tempo: <strong>{formatDueDate(pendingBill.due_date)}</strong>
+                         </p>
+                         <button 
+                           onClick={() => handlePayQRIS(pendingBill)} 
+                           className="w-full bg-slate-900 text-white py-3.5 rounded-xl font-bold hover:bg-blue-600 transition shadow-lg text-sm cursor-pointer"
+                         >
+                           {isActive ? 'Bayar Lebih Awal (QRIS)' : 'Bayar Sekarang (QRIS)'}
+                         </button>
+                       </div>
+                     </div>
+                   ) : (
+                     <div className="text-center pt-6 flex-1 flex flex-col justify-center">
+                       <CheckCircle size={52} className="text-green-500 mx-auto mb-3" />
+                       <span className="text-green-700 font-black text-lg block">Semua Tagihan Lunas</span>
+                       <p className="text-slate-500 mt-1 text-xs">Terima kasih telah membayar tepat waktu.</p>
+                     </div>
+                   )}
+                 </div>
 
-                <div className="bg-white p-5 sm:p-6 rounded-2xl shadow-sm border border-slate-200 flex flex-col">
-                  <h3 className="text-base sm:text-lg font-bold mb-3 flex items-center border-b pb-3">
-                    <DoorOpen className="mr-2 text-blue-600" size={20}/> Status Kamar Anda
-                  </h3>
-                  <div className="pt-2 text-center flex-1 flex flex-col justify-center">
-                    {isActive ? (
-                      <div className="p-5 bg-green-50 text-green-800 rounded-xl border border-green-200">
-                        <CheckCircle size={40} className="mx-auto mb-2 text-green-500"/>
-                        <div className="font-black text-base">KAMAR AKTIF</div>
-                        <p className="text-xs mt-1">Masa aktif kamar s/d:<br/><strong>{formatDateSafe(currentUser?.active_until)}</strong></p>
-                      </div>
-                    ) : (
-                      <div className="p-5 bg-red-50 text-red-800 rounded-xl border border-red-200">
-                        <XCircle size={40} className="mx-auto mb-2 text-red-500"/>
-                        <div className="font-black text-base">AKSES TERKUNCI</div>
-                        <p className="text-xs mt-1">Selesaikan pembayaran QRIS terlebih dahulu agar sensor sidik jari aktif.</p>
-                      </div>
-                    )}
-                  </div>
-                </div>
+                 <div className="bg-white p-5 sm:p-6 rounded-2xl shadow-sm border border-slate-200 flex flex-col">
+                   <h3 className="text-base sm:text-lg font-bold mb-4 flex items-center border-b pb-3">
+                     <DoorOpen className="mr-2 text-blue-600" size={20}/> Status Kamar Anda
+                   </h3>
+                   <div className="pt-2 text-center flex-1 flex flex-col justify-center">
+                     {isActive ? (
+                       <div className="p-5 bg-emerald-50 text-emerald-800 rounded-2xl border border-emerald-200">
+                         <CheckCircle size={44} className="mx-auto mb-2.5 text-emerald-500"/>
+                         <div className="font-black text-base">KAMAR AKTIF</div>
+                         <p className="text-xs mt-1.5">
+                           Masa aktif kamar s/d:<br/>
+                           <strong className="text-sm">{formatDateSafe(currentUser?.active_until)}</strong>
+                         </p>
+                       </div>
+                     ) : (
+                       <div className="p-5 bg-rose-50 text-rose-800 rounded-2xl border border-rose-200">
+                         <XCircle size={44} className="mx-auto mb-2.5 text-rose-500"/>
+                         <div className="font-black text-base">AKSES TERKUNCI</div>
+                         <p className="text-xs mt-1.5">
+                           Selesaikan pembayaran QRIS terlebih dahulu agar kamar dan sidik jari kembali aktif.
+                         </p>
+                       </div>
+                     )}
+                   </div>
+                 </div>
                </div>
              )
           )}
 
-          {/* VIEW: SIDIK JARI PENGHUNI */}
           {view === 'resident_fingerprint' && (
-             !currentUser?.room_id ? (
-               <div className="bg-white p-8 rounded-2xl shadow-sm border border-slate-200 text-center max-w-md mx-auto">
-                 <DoorOpen className="mx-auto text-slate-300 mb-3" size={44} />
-                 <h4 className="font-black text-base text-slate-800 mb-1">Belum Memilih Kamar</h4>
-                 <p className="text-xs text-slate-500 mb-4">
-                   Fitur pendaftaran sidik jari aktif setelah Anda memilih kamar kos di Beranda.
-                 </p>
-                 <button onClick={() => setView('resident_dashboard')} className="px-5 py-2.5 bg-blue-600 text-white rounded-xl font-bold text-xs shadow-md cursor-pointer">
-                   Pilih Kamar Sekarang
-                 </button>
-               </div>
-             ) : (
-               <div className="bg-white p-5 sm:p-8 rounded-2xl shadow-sm border border-slate-200 text-center max-w-2xl mx-auto">
-                  <h3 className="text-lg sm:text-xl font-black mb-5 flex items-center justify-center border-b pb-3"><Fingerprint className="mr-2 text-blue-600" size={24}/> Akses Sidik Jari Kamar</h3>
-                  {!isActive ? (
-                      <div className="p-5 bg-red-50 text-red-700 rounded-xl border border-red-200">
-                        <XCircle className="mx-auto mb-2 text-red-500" size={36}/>
-                        <p className="font-bold text-sm">Akses Kamar Terkunci</p>
-                        <p className="text-xs mt-1">Selesaikan pembayaran di menu Beranda agar akses sidik jari otomatis aktif.</p>
-                      </div>
-                  ) : currentUser?.fingerprint_id ? (
-                      <div className="p-4">
-                         <CheckCircle size={48} className="text-green-500 mx-auto mb-3" />
-                         <h4 className="font-bold text-xl text-slate-800">Sidik Jari Aktif!</h4>
-                         <p className="text-xs mt-3 text-green-700 bg-green-50 p-3 rounded-xl border border-green-200 font-medium">
-                           Pintu kamar sudah bisa dibuka kapan saja dengan menempelkan jari Anda ke sensor.
-                         </p>
-                         
-                         <div className="mt-6 pt-5 border-t border-slate-100 flex flex-col sm:flex-row gap-2.5 justify-center">
-                            <button
-                              onClick={handleStartEnrollment}
-                              disabled={isLoading}
-                              className="flex items-center justify-center px-4 py-3 bg-blue-600 text-white hover:bg-blue-700 rounded-xl font-bold text-xs shadow-md transition cursor-pointer"
-                            >
-                              <RefreshCcw size={15} className="mr-1.5" /> Rekam Ulang Jari di Pintu
-                            </button>
-                            <button
-                              onClick={handleResetResidentFp}
-                              disabled={isLoading}
-                              className="flex items-center justify-center px-4 py-3 bg-red-50 text-red-600 hover:bg-red-100 rounded-xl font-bold text-xs transition border border-red-200 cursor-pointer"
-                            >
-                              <Trash2 size={15} className="mr-1.5" /> Hapus Akses Jari
-                            </button>
-                         </div>
-                      </div>
-                  ) : (
-                      <div className="p-4 flex flex-col items-center">
-                         <Fingerprint size={64} className={`mb-4 ${isScanningFP ? 'text-blue-500 animate-bounce' : 'text-slate-300'}`} />
-                         {isScanningFP ? (
-                             <div className="w-full max-w-md space-y-3">
-                               <div className="bg-blue-50 border-2 border-blue-300 p-4 rounded-2xl text-left">
-                                 <div className="flex justify-between items-center mb-2.5">
-                                   <span className="font-black text-xs text-blue-900 flex items-center">
-                                     <span className="w-2 h-2 bg-green-500 rounded-full animate-ping mr-2"></span>
-                                     ALAT SIAGA MEREKAM
-                                   </span>
-                                   <span className="px-2.5 py-0.5 bg-blue-600 text-white font-mono font-bold text-xs rounded-full">
-                                     {enrollCountdown}s
-                                   </span>
-                                 </div>
-
-                                 <div className="space-y-2 text-xs text-slate-700 font-medium bg-white p-3 rounded-xl border border-blue-100">
-                                   <p><strong>1. Tempelkan jari</strong> ke sensor pintu.</p>
-                                   <p><strong>2. Angkat jari</strong> dari sensor.</p>
-                                   <p><strong>3. Tempelkan lagi jari yang sama</strong> sampai pintu terbuka!</p>
-                                 </div>
+             <div className="bg-white p-5 sm:p-8 rounded-2xl shadow-sm border border-slate-200 text-center max-w-2xl mx-auto">
+                <h3 className="text-lg sm:text-xl font-black mb-5 flex items-center justify-center border-b pb-3">
+                  <Fingerprint className="mr-2 text-blue-600" size={26}/> Akses Sidik Jari Kamar
+                </h3>
+                {!isActive ? (
+                    <div className="p-5 bg-rose-50 text-rose-700 rounded-2xl border border-rose-200">
+                      <XCircle className="mx-auto mb-2 text-rose-500" size={38}/>
+                      <p className="font-bold text-sm">Akses Kamar Terkunci</p>
+                      <p className="text-xs mt-1.5">Tagihan sewa kamar Anda belum lunas. Selesaikan pembayaran di menu Beranda agar akses sidik jari otomatis aktif.</p>
+                    </div>
+                ) : currentUser?.fingerprint_id ? (
+                    <div className="p-4">
+                       <CheckCircle size={52} className="text-emerald-500 mx-auto mb-3" />
+                       <h4 className="font-bold text-lg sm:text-xl text-slate-800">Sidik Jari Aktif & Siap Digunakan!</h4>
+                       <p className="text-xs mt-3 text-emerald-700 bg-emerald-50 p-3 rounded-xl border border-emerald-200 font-medium">
+                         Pintu kamar Anda sudah bisa dibuka kapan saja dengan menempelkan jari Anda ke sensor di pintu. (Slot #{currentUser.fingerprint_id})
+                       </p>
+                       
+                       <div className="mt-6 pt-5 border-t border-slate-100 flex flex-col sm:flex-row gap-2.5 justify-center">
+                          <button
+                            onClick={handleStartEnrollment}
+                            disabled={isLoading}
+                            className="flex items-center justify-center px-5 py-2.5 bg-blue-600 text-white hover:bg-blue-700 rounded-xl font-bold text-xs shadow-md transition cursor-pointer"
+                          >
+                            <RefreshCcw size={15} className="mr-2" /> Rekam Ulang Jari di Pintu
+                          </button>
+                          <button
+                            onClick={handleResetResidentFp}
+                            disabled={isLoading}
+                            className="flex items-center justify-center px-5 py-2.5 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded-xl font-bold text-xs transition border border-rose-200 cursor-pointer"
+                          >
+                            <Trash2 size={15} className="mr-2" /> Hapus Akses Jari
+                          </button>
+                       </div>
+                    </div>
+                ) : (
+                    <div className="p-4 flex flex-col items-center">
+                       <Fingerprint size={72} className={`mb-4 ${isScanningFP ? 'text-blue-500 animate-bounce' : 'text-slate-300'}`} />
+                       {isScanningFP ? (
+                           <div className="w-full max-w-md space-y-4">
+                             <div className="bg-gradient-to-b from-blue-50 to-indigo-50 border-2 border-blue-300 p-4 rounded-2xl shadow-sm text-left">
+                               <div className="flex justify-between items-center mb-3">
+                                 <span className="font-black text-xs text-blue-900 tracking-wide flex items-center">
+                                   <span className="w-2.5 h-2.5 bg-emerald-500 rounded-full animate-ping mr-2"></span>
+                                   ALAT SIAGA MEREKAM
+                                 </span>
+                                 <span className="px-3 py-0.5 bg-blue-600 text-white font-mono font-bold text-xs rounded-full">
+                                   {enrollCountdown}s
+                                 </span>
                                </div>
 
-                               <button
-                                 onClick={handleCancelEnrollment}
-                                 className="text-xs text-red-500 hover:text-red-700 font-bold underline cursor-pointer"
-                               >
-                                 Batalkan Perekaman
-                               </button>
+                               <div className="space-y-2 text-xs text-slate-700 font-medium bg-white/80 p-3 rounded-xl border border-blue-100">
+                                 <p><strong className="text-blue-600">1.</strong> <strong>Tempelkan jari</strong> ke sensor pintu.</p>
+                                 <p><strong className="text-blue-600">2.</strong> <strong>Angkat jari</strong> Anda dari sensor.</p>
+                                 <p><strong className="text-blue-600">3.</strong> <strong>Tempelkan lagi jari yang sama</strong> sampai pintu terbuka!</p>
+                               </div>
                              </div>
-                         ) : (
-                             <div className="w-full max-w-md space-y-3">
-                               <p className="text-slate-600 text-xs font-medium">Pilih cara mengaktifkan sidik jari kamar Anda:</p>
-                               <button 
-                                 onClick={handleStartEnrollment} 
-                                 disabled={isLoading} 
-                                 className="w-full bg-blue-600 text-white px-5 py-3.5 rounded-xl font-bold shadow-md hover:bg-blue-700 transition flex items-center justify-center text-xs cursor-pointer"
-                               >
-                                 <Fingerprint size={16} className="mr-1.5" /> Mulai Rekam Jari di Pintu
-                               </button>
 
-                               <button 
-                                 onClick={async () => {
-                                   try {
-                                     setIsLoading(true);
-                                     await axios.put('/api/users', {
-                                       userId: currentUser?.id,
-                                       fingerprint_id: currentUser?.id.toString(),
-                                       is_fingerprint_active: true
-                                     });
-                                     setCurrentUser({ ...currentUser, fingerprint_id: currentUser?.id.toString(), is_fingerprint_active: true });
-                                     showToast('Sidik jari aktif!', 'success');
-                                     fetchDashboardData();
-                                   } catch(e) {
-                                     showToast('Gagal mengaktifkan', 'error');
-                                   } finally {
-                                     setIsLoading(false);
-                                   }
-                                 }}
-                                 disabled={isLoading} 
-                                 className="w-full bg-slate-100 text-slate-700 px-5 py-3 rounded-xl font-bold hover:bg-slate-200 transition text-xs flex items-center justify-center border border-slate-200 cursor-pointer"
-                               >
-                                 <CheckCircle size={15} className="mr-1.5 text-green-600" /> Langsung Aktifkan (Sudah Rekam)
-                               </button>
-                             </div>
-                         )}
-                      </div>
-                  )}
-               </div>
-             )
+                             <button
+                               onClick={handleCancelEnrollment}
+                               className="text-xs text-rose-500 hover:text-rose-700 font-bold block mx-auto underline pt-1 cursor-pointer"
+                             >
+                               Batalkan Perekaman
+                             </button>
+                           </div>
+                       ) : (
+                           <div className="w-full max-w-md space-y-3">
+                             <p className="text-slate-600 text-xs font-medium">Pilih cara termudah untuk mengaktifkan sidik jari kamar Anda:</p>
+                             <button 
+                               onClick={handleStartEnrollment} 
+                               disabled={isLoading} 
+                               className="w-full bg-blue-600 text-white px-5 py-3 rounded-xl font-bold shadow-md hover:bg-blue-700 transition flex items-center justify-center text-xs sm:text-sm cursor-pointer"
+                             >
+                               <Fingerprint size={17} className="mr-2" /> Mulai Rekam Jari di Pintu Sekarang
+                             </button>
+                             <button 
+                               onClick={async () => {
+                                 try {
+                                   setIsLoading(true);
+                                   await axios.put('/api/users', {
+                                     userId: currentUser?.id,
+                                     fingerprint_id: String(currentUser?.id),
+                                     is_fingerprint_active: true
+                                   });
+                                   setCurrentUser({ ...currentUser, fingerprint_id: String(currentUser?.id), is_fingerprint_active: true });
+                                   showToast('Sidik jari Anda berhasil diaktifkan seketika!', 'success');
+                                   fetchDashboardData();
+                                 } catch (e) {
+                                   showToast('Gagal mengaktifkan', 'error');
+                                 } finally {
+                                   setIsLoading(false);
+                                 }
+                               }}
+                               disabled={isLoading} 
+                               className="w-full bg-slate-100 text-slate-700 px-5 py-3 rounded-xl font-bold hover:bg-slate-200 transition text-xs sm:text-sm flex items-center justify-center border border-slate-200 cursor-pointer"
+                             >
+                               <CheckCircle size={15} className="mr-2 text-emerald-600" /> Langsung Aktifkan (Sudah Rekam di Alat)
+                             </button>
+                           </div>
+                       )}
+                    </div>
+                )}
+             </div>
           )}
 
-          {/* VIEW: RIWAYAT PENGHUNI */}
           {view === 'resident_history' && (
-             !currentUser?.room_id ? (
-               <div className="bg-white p-8 rounded-2xl shadow-sm border border-slate-200 text-center max-w-md mx-auto">
-                 <CreditCard className="mx-auto text-slate-300 mb-3" size={44} />
-                 <h4 className="font-black text-base text-slate-800 mb-1">Belum Ada Transaksi</h4>
-                 <p className="text-xs text-slate-500 mb-4">Riwayat pembayaran akan tercatat otomatis setelah Anda menyewa kamar.</p>
-               </div>
-             ) : (
-               <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200 overflow-x-auto">
-                 <h3 className="text-base sm:text-lg font-bold mb-4 flex items-center border-b pb-3">
-                   <FileText className="mr-2 text-blue-600" size={20}/> Riwayat Pembayaran Anda
-                 </h3>
-                 {historyBills.length > 0 ? (
-                   <div className="overflow-x-auto rounded-xl border border-slate-200">
-                     <table className="w-full text-left text-xs sm:text-sm whitespace-nowrap">
-                       <thead className="bg-slate-100">
-                         <tr>
-                           <th className="p-3.5">Bulan Tagihan</th>
-                           <th className="p-3.5">Ref TokoPay (Invoice)</th>
-                           <th className="p-3.5">Metode Bayar</th>
-                           <th className="p-3.5">Nominal</th>
-                           <th className="p-3.5">Status</th>
+             <div className="bg-white p-5 sm:p-6 rounded-2xl shadow-sm border border-slate-200 overflow-x-auto">
+               <h3 className="text-base sm:text-lg font-bold mb-4 flex items-center border-b pb-3">
+                 <History className="mr-2 text-blue-600" size={20}/> Riwayat Pembayaran Anda
+               </h3>
+               {historyBills.length > 0 ? (
+                 <div className="overflow-x-auto rounded-xl border border-slate-200">
+                   <table className="w-full text-left text-xs whitespace-nowrap">
+                     <thead className="bg-slate-50 text-slate-600 font-bold border-b">
+                       <tr>
+                         <th className="p-3.5">Periode</th>
+                         <th className="p-3.5">Invoice</th>
+                         <th className="p-3.5">Metode</th>
+                         <th className="p-3.5">Nominal</th>
+                         <th className="p-3.5">Status</th>
+                       </tr>
+                     </thead>
+                     <tbody className="divide-y divide-slate-100">
+                       {historyBills.map(b => (
+                         <tr key={b.id} className="hover:bg-slate-50">
+                           <td className="p-3.5 font-semibold text-slate-700">{b.month}</td>
+                           <td className="p-3.5 font-mono text-slate-500">{b.ref_id}</td>
+                           <td className="p-3.5">{renderPaymentBadge(b.payment_method)}</td>
+                           <td className="p-3.5 font-black text-slate-800">Rp {Number(b.nominal).toLocaleString('id-ID')}</td>
+                           <td className="p-3.5">
+                             <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-0.5 rounded-full font-bold text-[11px]">
+                               LUNAS
+                             </span>
+                           </td>
                          </tr>
-                       </thead>
-                       <tbody className="divide-y divide-slate-100">
-                         {historyBills.map(b => (
-                           <tr key={b.id} className="hover:bg-slate-50">
-                             <td className="p-3.5">{b.month}</td>
-                             <td className="p-3.5 font-mono text-xs font-bold text-slate-700">{b.ref_id}</td>
-                             <td className="p-3.5">{renderPaymentBadge(b.payment_method)}</td>
-                             <td className="p-3.5 font-bold text-slate-800">Rp {Number(b.nominal).toLocaleString('id-ID')}</td>
-                             <td className="p-3.5"><span className="bg-green-100 text-green-700 px-2.5 py-1 rounded-full font-bold text-xs">LUNAS</span></td>
-                           </tr>
-                         ))}
-                       </tbody>
-                     </table>
-                   </div>
-                 ) : (
-                   <div className="text-center py-10 text-slate-500 bg-slate-50 rounded-xl border border-dashed border-slate-300 text-xs">
-                     Belum ada riwayat pembayaran yang tercatat.
-                   </div>
-                 )}
-               </div>
-             )
+                       ))}
+                     </tbody>
+                   </table>
+                 </div>
+               ) : (
+                 <div className="text-center py-10 text-slate-400 bg-slate-50 rounded-xl border border-dashed border-slate-200 text-xs">
+                   Belum ada riwayat pembayaran yang tercatat.
+                 </div>
+               )}
+             </div>
           )}
 
-          {/* VIEW: PERATURAN & UNDANG-UNDANG KOS (PENGHUNI - CARD MOBILE FRIENDLY) */}
+          {/* TAB PERATURAN KOS (CARD MOBILE-FRIENDLY) */}
           {view === 'resident_rules' && (
-            <div className="space-y-4 max-w-3xl mx-auto">
-              <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2.5">
+            <div className="space-y-4">
+              <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
                 <div>
                   <h3 className="text-lg sm:text-xl font-black text-slate-800 flex items-center">
-                    <Scale className="mr-2 text-blue-600" size={22} /> Undang-Undang & Peraturan Kos
+                    <Scale className="mr-2.5 text-blue-600" size={22} /> Peraturan & Undang-Undang Kos
                   </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">Harap dibaca dan dipatuhi demi kenyamanan bersama</p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Harap dibaca dan dipatuhi oleh seluruh penghuni demi kenyamanan bersama
+                  </p>
                 </div>
-                {currentUser?.agreed_rules ? (
-                  <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 inline-flex items-center">
-                    <CheckCircle size={13} className="mr-1.5" /> Telah Disetujui
-                  </span>
-                ) : (
-                  <span className="px-3 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                    Menunggu Persetujuan
+                {currentUser?.agreed_rules && (
+                  <span className="px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 inline-flex items-center">
+                    <CheckCircle size={14} className="mr-1.5" /> Telah Disetujui
                   </span>
                 )}
               </div>
 
-              {/* Kartu Pasal Mobile-Friendly */}
-              <div className="space-y-3">
+              <div className="grid grid-cols-1 gap-3.5">
                 {parseKosRulesToCards(kosRulesText).map((card, cIdx) => (
                   <div
                     key={cIdx}
                     className="bg-white p-4 sm:p-5 rounded-2xl shadow-xs border border-slate-200 space-y-3"
                   >
                     <div className="flex items-center gap-2.5 pb-2.5 border-b border-slate-100">
-                      <span className="px-2.5 py-1 rounded-lg text-[10px] font-black bg-blue-600 text-white tracking-wider uppercase flex-shrink-0">
+                      <span className="px-2.5 py-0.5 rounded-lg text-[10px] font-black bg-blue-600 text-white tracking-wider uppercase flex-shrink-0">
                         {card.badge}
                       </span>
                       <h4 className="font-black text-slate-800 text-xs sm:text-sm leading-snug">
@@ -4185,8 +4271,8 @@ function AppContent() {
                     </div>
                     <ul className="space-y-2.5">
                       {card.points.map((pt, pIdx) => (
-                        <li key={pIdx} className="flex items-start gap-2.5 text-xs sm:text-[13px] text-slate-600 leading-relaxed">
-                          <span className="w-5 h-5 rounded-full bg-blue-50 text-blue-700 border border-blue-200/70 font-bold text-[10px] flex items-center justify-center flex-shrink-0 mt-0.5">
+                        <li key={pIdx} className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-600 leading-relaxed">
+                          <span className="w-5 h-5 rounded-full bg-blue-50 text-blue-700 font-bold text-[10px] flex items-center justify-center flex-shrink-0 mt-0.5 border border-blue-100">
                             {pIdx + 1}
                           </span>
                           <span className="flex-1">{pt}</span>
@@ -4197,204 +4283,196 @@ function AppContent() {
                 ))}
               </div>
 
-              {!currentUser?.agreed_rules ? (
+              {currentUser?.agreed_rules ? (
+                <div className="bg-emerald-50 border border-emerald-200 p-4 rounded-2xl text-center text-emerald-800 text-xs sm:text-sm font-bold flex items-center justify-center gap-2">
+                  <CheckCircle size={18} className="text-emerald-600" />
+                  <span>
+                    Anda telah menyetujui Peraturan Kos ini
+                    {currentUser.agreed_rules_at ? ` pada ${new Date(currentUser.agreed_rules_at).toLocaleString('id-ID')}` : ''}.
+                  </span>
+                </div>
+              ) : (
                 <button
                   type="button"
                   onClick={handleAgreeKosRules}
                   disabled={isAgreeingRules}
-                  className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl font-bold text-xs sm:text-sm shadow-md transition flex items-center justify-center cursor-pointer disabled:opacity-60"
+                  className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-2xl font-bold text-xs sm:text-sm shadow-lg shadow-blue-600/20 transition flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <CheckCircle size={16} className="mr-2" /> {isAgreeingRules ? 'Menyimpan Persetujuan...' : 'Saya Telah Membaca & Menyetujui Peraturan Kos'}
+                  <CheckCircle size={18} />
+                  <span>{isAgreeingRules ? 'Menyimpan Persetujuan...' : 'Saya Telah Membaca & Menyetujui Peraturan Kos'}</span>
                 </button>
-              ) : (
-                <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl text-center text-xs text-emerald-800 font-semibold">
-                  ✓ Anda telah menyetujui seluruh pasal Undang-Undang & Peraturan Tata Tertib Kos.
-                </div>
               )}
             </div>
           )}
 
-          {/* VIEW: PROFIL PENGHUNI & UPLOAD DOKUMEN (FOTO WAJAH, KTP, KK) */}
+          {/* TAB PROFIL SAYA & UPLOAD DOKUMEN (FOTO WAJAH, KTP, KK) */}
           {view === 'resident_profile' && (
-             <div className="space-y-4 max-w-2xl mx-auto">
-               <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200 flex items-center gap-4">
-                 <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center font-black text-xl flex-shrink-0 overflow-hidden">
-                   {residentDocs.photo_face ? (
-                     <img src={residentDocs.photo_face} alt="Foto Wajah" className="w-full h-full object-cover" />
-                   ) : (
-                     currentUser?.name ? currentUser.name.charAt(0).toUpperCase() : 'U'
-                   )}
-                 </div>
-                 <div>
-                   <h3 className="font-black text-base sm:text-lg text-slate-800">{currentUser?.name}</h3>
-                   <p className="text-xs text-slate-400 font-mono">@{currentUser?.username}</p>
-                 </div>
-               </div>
+            <div className="space-y-5">
+              {/* Upload Dokumen Identitas Auto-Save */}
+              <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200 space-y-4">
+                <div className="border-b pb-3">
+                  <h3 className="text-base sm:text-lg font-black text-slate-800 flex items-center">
+                    <Camera className="mr-2 text-blue-600" size={20} /> Dokumen Identitas Penghuni
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Unggah Foto Wajah, Foto e-KTP, dan Foto Kartu Keluarga (otomatis tersimpan begitu dipilih)
+                  </p>
+                </div>
 
-               {/* KARTU UPLOAD DOKUMEN IDENTITAS (AUTO-SAVE PER FOTO) */}
-               <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200 space-y-4">
-                 <div className="border-b pb-3">
-                   <h4 className="font-black text-slate-800 text-sm sm:text-base flex items-center">
-                     <Camera className="mr-2 text-blue-600" size={18} /> Upload Dokumen Identitas Penghuni
-                   </h4>
-                   <p className="text-xs text-slate-500 mt-0.5">
-                     Foto otomatis tersimpan langsung begitu Anda memilih atau memotret gambar.
-                   </p>
-                 </div>
+                {isLoadingDocs ? (
+                  <div className="py-8 text-center text-xs text-slate-500">Memuat dokumen tersimpan...</div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {[
+                      { key: 'photo_face' as const, label: '1. Foto Wajah (Selfie)' },
+                      { key: 'photo_ktp' as const, label: '2. Foto e-KTP' },
+                      { key: 'photo_kk' as const, label: '3. Foto Kartu Keluarga (KK)' }
+                    ].map(item => {
+                      const imgSrc = residentDocs[item.key];
+                      const isSavingThis = savingDocField === item.key;
+                      return (
+                        <div key={item.key} className="border border-slate-200 rounded-2xl p-3 bg-slate-50 flex flex-col justify-between space-y-2.5">
+                          <div>
+                            <div className="flex items-center justify-between mb-2">
+                              <span className="text-xs font-bold text-slate-700">{item.label}</span>
+                              {isSavingThis ? (
+                                <span className="text-[10px] font-bold text-blue-600 animate-pulse">Menyimpan...</span>
+                              ) : imgSrc ? (
+                                <span className="text-[10px] font-bold text-emerald-600">✓ Tersimpan</span>
+                              ) : (
+                                <span className="text-[10px] font-semibold text-amber-600">Wajib</span>
+                              )}
+                            </div>
+                            <div className="h-40 bg-white rounded-xl border border-dashed border-slate-300 flex items-center justify-center overflow-hidden">
+                              {imgSrc ? (
+                                <img src={imgSrc} alt={item.label} className="w-full h-full object-contain" />
+                              ) : (
+                                <div className="text-center text-slate-400 p-3">
+                                  <Upload size={24} className="mx-auto mb-1 opacity-50" />
+                                  <span className="text-[11px] block">Belum ada foto</span>
+                                </div>
+                              )}
+                            </div>
+                          </div>
 
-                 {isLoadingDocs ? (
-                   <div className="py-8 text-center text-xs text-slate-400">Memuat dokumen tersimpan...</div>
-                 ) : (
-                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                     {[
-                       { key: 'photo_face' as const, label: '1. Foto Wajah (Selfie)', hint: 'Foto wajah jelas tanpa masker' },
-                       { key: 'photo_ktp' as const, label: '2. Foto e-KTP', hint: 'NIK & nama terbaca jelas' },
-                       { key: 'photo_kk' as const, label: '3. Foto Kartu Keluarga', hint: 'Foto halaman penuh KK' }
-                     ].map(doc => {
-                       const preview = residentDocs[doc.key];
-                       const isSavingThis = savingDocField === doc.key;
-                       return (
-                         <div key={doc.key} className="border border-slate-200 rounded-xl p-3 bg-slate-50 flex flex-col justify-between">
-                           <div>
-                             <div className="flex items-center justify-between gap-1">
-                               <span className="text-xs font-bold text-slate-800">{doc.label}</span>
-                               {isSavingThis ? (
-                                 <span className="text-[10px] font-bold text-blue-600 animate-pulse">Menyimpan...</span>
-                               ) : preview ? (
-                                 <span className="text-[10px] font-bold text-emerald-600">✓ Tersimpan</span>
-                               ) : null}
-                             </div>
-                             <span className="text-[10px] text-slate-400 block mb-2">{doc.hint}</span>
-                             <div className="h-36 bg-white rounded-lg border border-dashed border-slate-300 flex items-center justify-center overflow-hidden mb-2.5">
-                               {preview ? (
-                                 <img src={preview} alt={doc.label} className="w-full h-full object-contain" />
-                               ) : (
-                                 <div className="text-center text-slate-400 p-2">
-                                   <Upload size={22} className="mx-auto mb-1 opacity-60" />
-                                   <span className="text-[10px] block">Belum ada foto</span>
-                                 </div>
-                               )}
-                             </div>
-                           </div>
-                           <label className="w-full py-2 px-2 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 rounded-lg text-[11px] font-bold text-center cursor-pointer transition shadow-2xs">
-                             {isSavingThis ? 'Mengunggah...' : preview ? 'Ganti Foto' : 'Pilih / Ambil Foto'}
-                             <input
-                               type="file"
-                               accept="image/*"
-                               disabled={isSavingThis}
-                               className="hidden"
-                               onChange={(e) => handleSelectDocumentFile(doc.key, e.target.files?.[0], false)}
-                             />
-                           </label>
-                         </div>
-                       );
-                     })}
-                   </div>
-                 )}
+                          <label className="w-full py-2 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold text-center cursor-pointer transition flex items-center justify-center gap-1.5">
+                            <Camera size={14} />
+                            <span>{isSavingThis ? 'Menyimpan...' : imgSrc ? 'Ganti Foto' : 'Pilih / Ambil Foto'}</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              disabled={isSavingThis}
+                              className="hidden"
+                              onChange={(e) => handleSelectDocumentFile(item.key, e.target.files?.[0], false)}
+                            />
+                          </label>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
 
-                 {(residentDocs.photo_face || residentDocs.photo_ktp || residentDocs.photo_kk) && (
-                   <button
-                     type="button"
-                     disabled={isLoading || Boolean(savingDocField)}
-                     onClick={() => handleSaveResidentDocuments(currentUser.id, residentDocs, false)}
-                     className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl font-bold text-xs shadow-sm transition flex items-center justify-center cursor-pointer"
-                   >
-                     <Save size={14} className="mr-1.5" /> Sinkronkan Ulang Semua Foto
-                   </button>
-                 )}
-               </div>
-
-               <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200">
-                 <form onSubmit={handleUpdateProfile} className="space-y-3 text-xs">
-                   <div>
-                     <label className="block font-bold text-slate-700 mb-1">Nama Lengkap</label>
-                     <input type="text" name="name" defaultValue={currentUser?.name || ''} className="w-full p-2.5 border rounded-xl bg-slate-50 font-medium" required />
-                   </div>
-                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                     <div>
-                       <label className="block font-bold text-slate-700 mb-1">Nomor WhatsApp</label>
-                       <input type="tel" name="phone" defaultValue={currentUser?.phone || ''} className="w-full p-2.5 border rounded-xl bg-slate-50 font-medium" required />
-                     </div>
-                     <div>
-                       <label className="block font-bold text-slate-700 mb-1">Email</label>
-                       <input type="email" name="email" defaultValue={currentUser?.email || ''} className="w-full p-2.5 border rounded-xl bg-slate-50 font-medium" required />
-                     </div>
-                   </div>
-                   <div>
-                     <label className="block font-bold text-slate-700 mb-1">Alamat (KTP)</label>
-                     <textarea name="address" defaultValue={currentUser?.address || ''} rows={2} className="w-full p-2.5 border rounded-xl bg-slate-50 font-medium resize-none" required></textarea>
-                   </div>
-                   <div>
-                     <label className="block font-bold text-slate-700 mb-1">Ganti Password (Opsional)</label>
-                     <input type="password" name="password" placeholder="Kosongkan jika tidak diganti" className="w-full p-2.5 border rounded-xl bg-slate-50 font-medium" />
-                   </div>
-                   <button type="submit" disabled={isLoading} className="w-full bg-blue-600 text-white py-3 rounded-xl font-bold text-xs shadow-md mt-2 cursor-pointer">
-                     Simpan Perubahan Profil
-                   </button>
-                 </form>
-               </div>
-             </div>
+              {/* Form Edit Profil */}
+              <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200">
+                <h3 className="text-base sm:text-lg font-black text-slate-800 flex items-center border-b pb-3 mb-4">
+                  <User className="mr-2 text-blue-600" size={20} /> Informasi Akun & Kontak
+                </h3>
+                <form onSubmit={handleUpdateProfile} className="space-y-3.5 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Nama Lengkap</label>
+                      <input type="text" name="name" defaultValue={currentUser?.name || ''} className="w-full p-2.5 border rounded-xl bg-slate-50 font-medium" required />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Nomor WhatsApp</label>
+                      <input type="tel" name="phone" defaultValue={currentUser?.phone || ''} className="w-full p-2.5 border rounded-xl bg-slate-50 font-medium" required />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Email Aktif</label>
+                    <input type="email" name="email" defaultValue={currentUser?.email || ''} className="w-full p-2.5 border rounded-xl bg-slate-50 font-medium" />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Alamat Asal (KTP)</label>
+                    <textarea name="address" rows={2} defaultValue={currentUser?.address || ''} className="w-full p-2.5 border rounded-xl bg-slate-50 resize-none font-medium"></textarea>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Ganti Password (Opsional)</label>
+                    <input type="password" name="password" placeholder="Kosongkan jika tidak ingin mengubah password" className="w-full p-2.5 border rounded-xl bg-slate-50 font-medium" />
+                  </div>
+                  <button type="submit" disabled={isLoading} className="w-full sm:w-auto px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold shadow-md transition cursor-pointer">
+                    {isLoading ? 'Menyimpan...' : 'Simpan Perubahan Profil'}
+                  </button>
+                </form>
+              </div>
+            </div>
           )}
         </div>
 
-        {/* MODAL SCAN QRIS */}
+        {/* MODAL PEMBAYARAN QRIS DENGAN HITUNGAN MUNDUR 10 MENIT */}
         {paymentModal && (
-          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-            <div className="bg-white p-5 rounded-3xl shadow-2xl w-full max-w-xs text-center border">
-              <h3 className="text-base font-black mb-1">Scan QRIS (TokoPay)</h3>
-              <p className="text-[11px] text-blue-600 font-mono font-bold mb-1 bg-blue-50 py-1 rounded-lg">{paymentModal.ref_id}</p>
-              <p className="text-sm font-black text-slate-800 mb-2">Rp {Number(paymentModal.nominal).toLocaleString('id-ID')}</p>
+          <div className="fixed inset-0 bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+            <div className="bg-white p-5 sm:p-6 rounded-3xl shadow-2xl w-full max-w-sm text-center border border-slate-200">
+              <h3 className="text-lg font-black text-slate-800 mb-1">Scan QRIS (TokoPay)</h3>
+              <p className="text-[11px] text-blue-600 font-mono font-bold bg-blue-50 py-1 px-3 rounded-lg inline-block mb-1.5">
+                {paymentModal.ref_id}
+              </p>
+              <p className="text-base font-black text-slate-800 mb-3">
+                Rp {Number(paymentModal.nominal).toLocaleString('id-ID')}
+              </p>
 
-              {/* Hitungan Mundur 10 Menit */}
-              <div className={`mb-3 py-1.5 px-3 rounded-xl text-xs font-bold inline-flex items-center border ${
+              {/* Countdown 10 Menit */}
+              <div className={`mb-3 py-1.5 px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 border ${
                 qrisExpired
                   ? 'bg-rose-50 text-rose-700 border-rose-200'
-                  : qrisSecondsLeft <= 60
-                    ? 'bg-amber-50 text-amber-700 border-amber-200'
-                    : 'bg-slate-50 text-slate-700 border-slate-200'
+                  : qrisSecondsLeft <= 120
+                    ? 'bg-amber-50 text-amber-700 border-amber-200 animate-pulse'
+                    : 'bg-slate-100 text-slate-700 border-slate-200'
               }`}>
-                <Clock size={13} className="mr-1.5" />
-                {qrisExpired ? 'Waktu Habis (00:00)' : `Sisa Waktu: ${formatCountdownMMSS(qrisSecondsLeft)}`}
-              </div>
-              
-              <div className="bg-slate-100 p-2 rounded-2xl mb-3 min-h-[220px] flex justify-center items-center border-2 border-dashed border-slate-300">
-                 {qrisExpired ? (
-                   <div className="text-rose-600 font-bold flex flex-col items-center text-xs p-3">
-                     <XCircle className="mb-2 text-rose-500" size={32}/>
-                     <span>Waktu Pembayaran Habis</span>
-                     <span className="text-[10px] text-rose-500 font-medium mt-1">Pembayaran gagal karena melebihi batas waktu 10 menit.</span>
-                   </div>
-                 ) : qrisData ? (
-                   <img src={qrisData} alt="QRIS" className="w-full rounded-xl shadow-xs" />
-                 ) : (
-                   <div className="text-slate-500 font-bold flex flex-col items-center text-xs">
-                     <Activity className="animate-spin mb-2 text-blue-500" size={24}/> Memproses QR...
-                   </div>
-                 )}
+                <Clock size={14} />
+                {qrisExpired ? (
+                  <span>Waktu Habis — Pembayaran Gagal</span>
+                ) : (
+                  <span>Sisa Waktu Pembayaran: <strong className="font-mono">{formatCountdownMMSS(qrisSecondsLeft)}</strong></span>
+                )}
               </div>
 
               {qrisExpired ? (
-                <button
-                  type="button"
-                  onClick={() => handlePayQRIS(paymentModal)}
-                  className="w-full py-2.5 mb-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs transition flex items-center justify-center shadow-xs cursor-pointer"
-                >
-                  <RefreshCcw size={13} className="mr-1.5" /> Buat Ulang QRIS (10 Menit)
-                </button>
+                <div className="bg-rose-50 p-6 rounded-2xl mb-4 border border-rose-200 space-y-2">
+                  <XCircle size={48} className="text-rose-500 mx-auto" />
+                  <p className="font-black text-rose-700 text-sm">Pembayaran Gagal (Kedaluwarsa)</p>
+                  <p className="text-xs text-rose-600 leading-relaxed">
+                    Batas waktu pembayaran 10 menit telah terlewati. Silakan tutup dan buat kode QRIS baru untuk melanjutkan pembayaran.
+                  </p>
+                </div>
               ) : (
-                qrisPayUrl && (
-                  <a
-                    href={qrisPayUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="w-full py-2.5 mb-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs transition flex items-center justify-center shadow-xs"
-                  >
-                    <ExternalLink size={13} className="mr-1.5" /> Buka Link Bayar TokoPay
-                  </a>
-                )
-              )}
+                <>
+                  <div className="bg-slate-50 p-3 rounded-2xl mb-3 min-h-[240px] flex justify-center items-center border-2 border-dashed border-slate-200">
+                    {qrisData ? (
+                      <img src={qrisData} alt="QRIS TokoPay" className="w-full max-w-[230px] rounded-xl" />
+                    ) : (
+                      <div className="text-slate-500 font-bold text-xs flex flex-col items-center">
+                        <Activity className="animate-spin mb-2 text-blue-500" size={30}/> Memproses QRIS...
+                      </div>
+                    )}
+                  </div>
 
-              <p className="text-[10px] text-slate-400 mb-3">Batas waktu scan & bayar QRIS adalah 10 menit.</p>
+                  {qrisPayUrl && (
+                    <a
+                      href={qrisPayUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="w-full mb-2.5 py-2.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition"
+                    >
+                      <ExternalLink size={14} /> Buka Halaman Bayar TokoPay
+                    </a>
+                  )}
+                  <p className="text-[11px] text-slate-400 mb-3">
+                    Dapat dibayar via DANA, GoPay, ShopeePay, BCA, Livin, dll.
+                  </p>
+                </>
+              )}
 
               <button
                 type="button"
@@ -4407,16 +4485,16 @@ function AppContent() {
           </div>
         )}
 
-        {/* MODAL KONFIRMASI PEREKAMAN SUKSES */}
+        {/* MODAL SUKSES REKAM SIDIK JARI */}
         {enrollSuccessModal && (
           <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-            <div className="bg-white p-8 rounded-3xl w-full max-w-sm shadow-2xl border text-center">
-              <div className="w-20 h-20 bg-green-100 text-green-600 rounded-full flex items-center justify-center mx-auto mb-5 shadow-inner">
-                <CheckCircle size={44} className="animate-pulse" />
+            <div className="bg-white p-7 rounded-3xl w-full max-w-sm shadow-2xl border text-center">
+              <div className="w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto mb-4">
+                <CheckCircle size={38} />
               </div>
-              <h3 className="font-black text-slate-800 text-2xl mb-2">Perekaman Sukses!</h3>
-              <p className="text-sm text-slate-600 mb-4 leading-relaxed">
-                Sidik jari Anda berhasil disimpan di sensor fisik pada <span className="font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">Slot #{enrollSuccessModal.slot_id}</span>.
+              <h3 className="font-black text-slate-800 text-xl mb-2">Perekaman Sukses!</h3>
+              <p className="text-xs text-slate-600 mb-4 leading-relaxed">
+                Sidik jari Anda berhasil disimpan pada <span className="font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">Slot #{enrollSuccessModal.slot_id}</span>.
               </p>
               <button
                 type="button"
@@ -4424,7 +4502,7 @@ function AppContent() {
                   setEnrollSuccessModal(null);
                   setView('resident_dashboard');
                 }}
-                className="w-full py-3.5 bg-green-600 text-white rounded-xl font-black text-sm hover:bg-green-700 shadow-lg shadow-green-600/30 transition cursor-pointer"
+                className="w-full py-3 bg-emerald-600 text-white rounded-xl font-black text-xs hover:bg-emerald-700 shadow-lg transition cursor-pointer"
               >
                 Selesai & Ke Beranda
               </button>
@@ -4435,39 +4513,36 @@ function AppContent() {
     );
   };
 
-  const isAuthView = !currentUser || view === 'login' || view === 'register';
-
   return (
     <div className="font-sans text-slate-800 bg-slate-100 min-h-screen">
       <style>{`
         @media print {
           @page {
-            size: A4 portrait;
-            margin: 1cm;
+            size: A4;
+            margin: 1.5cm;
           }
           body {
             background-color: white !important;
             color: black !important;
           }
-          .print-document-container {
+          .printable-report {
             width: 100% !important;
-            display: block !important;
-          }
-          table {
-            border-collapse: collapse !important;
-          }
-          th, td {
-            border: 1px solid #1e293b !important;
           }
         }
       `}</style>
 
-      {isAuthView ? renderAuth() : currentUser.role === 'admin' ? renderAdmin() : renderResident()}
+      {!currentUser || view === 'login' || view === 'register'
+        ? renderAuth()
+        : currentUser.role === 'admin' && view.startsWith('admin')
+          ? renderAdmin()
+          : renderResident()}
+
       {toast && (
-        <div className="fixed bottom-4 right-4 left-4 sm:left-auto sm:right-6 sm:bottom-6 z-50 print:hidden">
-           <div className={`px-4 py-3 sm:px-6 sm:py-4 rounded-xl shadow-xl font-bold text-xs sm:text-sm flex items-center justify-center sm:justify-start ${toast.type === 'error' ? 'bg-red-600 text-white' : 'bg-slate-800 text-white'}`}>
-             {toast.type === 'error' ? <XCircle className="mr-2" size={16} /> : <CheckCircle className="mr-2 text-green-400" size={16} />} {toast.msg}
-           </div>
+        <div className="fixed bottom-4 right-4 left-4 sm:left-auto z-[70] print:hidden">
+          <div className={`px-4 py-3 rounded-xl shadow-xl font-bold text-xs sm:text-sm flex items-center ${toast.type === 'error' ? 'bg-rose-600 text-white' : 'bg-slate-800 text-white'}`}>
+            {toast.type === 'error' ? <XCircle size={18} className="mr-2.5 flex-shrink-0" /> : <CheckCircle size={18} className="mr-2.5 text-emerald-400 flex-shrink-0" />}
+            <span>{toast.msg}</span>
+          </div>
         </div>
       )}
     </div>

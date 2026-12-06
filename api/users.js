@@ -1,53 +1,69 @@
 import { sql } from '@vercel/postgres';
 
-// Menaikkan batas ukuran payload API menjadi 10MB agar upload foto resolusi tinggi dari HP tidak ditolak (Error 413)
 export const config = {
   api: {
     bodyParser: {
-      sizeLimit: '10mb',
-    },
-  },
+      sizeLimit: '10mb'
+    }
+  }
 };
-
-const INDO_MONTHS = [
-  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
-];
-
-function getIndoMonthYearWIB() {
-  const nowWIB = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
-  return `${INDO_MONTHS[nowWIB.getMonth()]} ${nowWIB.getFullYear()}`;
-}
 
 export default async function handler(req, res) {
   try {
-    // Auto-migrasi kolom dokumen identitas (Foto Wajah, KTP, KK) dan persetujuan peraturan kos secara terpisah agar aman
-    try { await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_face TEXT DEFAULT ''`; } catch (e) {}
-    try { await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_ktp TEXT DEFAULT ''`; } catch (e) {}
-    try { await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_kk TEXT DEFAULT ''`; } catch (e) {}
-    try { await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS agreed_rules BOOLEAN DEFAULT false`; } catch (e) {}
-    try { await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS agreed_rules_at TIMESTAMP DEFAULT NULL`; } catch (e) {}
+    // Pastikan seluruh kolom tambahan tersedia di tabel users & rooms
+    try {
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS address TEXT DEFAULT ''`;
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(100) DEFAULT ''`;
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(50) DEFAULT ''`;
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS fingerprint_id VARCHAR(50) DEFAULT NULL`;
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_fingerprint_active BOOLEAN DEFAULT false`;
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS agreed_rules BOOLEAN DEFAULT false`;
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS agreed_rules_at TIMESTAMP DEFAULT NULL`;
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_face TEXT DEFAULT ''`;
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_ktp TEXT DEFAULT ''`;
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_kk TEXT DEFAULT ''`;
+      await sql`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS enroll_user_id INT DEFAULT NULL`;
+      await sql`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS enroll_expires_at TIMESTAMP DEFAULT NULL`;
+    } catch (migErr) {
+      console.error('Migrasi kolom users:', migErr);
+    }
 
+    const action = req.query.action || '';
+
+    // =========================================================================
+    // 1. GET: AMBIL DAFTAR USER (TERMASUK PASSWORD) ATAU DOKUMEN USER
+    // =========================================================================
     if (req.method === 'GET') {
-      const action = req.query.action;
+      if (action === 'documents') {
+        const userId = parseInt(req.query.userId, 10);
+        if (!userId || isNaN(userId)) {
+          return res.status(400).json({ success: false, message: 'ID user tidak valid' });
+        }
 
-      // Ambil foto dokumen lengkap untuk 1 user spesifik (saat admin/user membuka detail)
-      if (action === 'documents' && req.query.userId) {
-        const docRes = await sql`
-          SELECT id, name, username, photo_face, photo_ktp, photo_kk, agreed_rules, agreed_rules_at
-          FROM users
-          WHERE id = ${req.query.userId}
+        const { rows } = await sql`
+          SELECT photo_face, photo_ktp, photo_kk 
+          FROM users 
+          WHERE id = ${userId}
         `;
-        if (docRes.rows.length === 0) {
+
+        if (rows.length === 0) {
           return res.status(404).json({ success: false, message: 'User tidak ditemukan' });
         }
-        return res.status(200).json({ success: true, documents: docRes.rows[0] });
+
+        return res.status(200).json({
+          success: true,
+          documents: {
+            photo_face: rows[0].photo_face || '',
+            photo_ktp: rows[0].photo_ktp || '',
+            photo_kk: rows[0].photo_kk || ''
+          }
+        });
       }
 
-      // Urutkan akun baru terdaftar (id terbaru) di paling atas
+      // Daftar lengkap user (kini menyertakan kolom password untuk admin)
       const { rows } = await sql`
         SELECT 
-          id, role, name, username, room_id, active_until, is_fingerprint_active, fingerprint_id, 
+          id, role, name, username, password, room_id, active_until, is_fingerprint_active, fingerprint_id, 
           address, email, phone, created_at, agreed_rules, agreed_rules_at,
           (LENGTH(COALESCE(photo_face, '')) > 10) AS has_face,
           (LENGTH(COALESCE(photo_ktp, '')) > 10) AS has_ktp,
@@ -55,269 +71,295 @@ export default async function handler(req, res) {
         FROM users 
         ORDER BY id DESC
       `;
-      return res.status(200).json(Array.isArray(rows) ? rows : []);
+      return res.status(200).json(rows);
     }
 
+    // =========================================================================
+    // 2. POST: UPLOAD DOKUMEN, SETUJU ATURAN, PILIH KAMAR, CREATE USER, ENROLL
+    // =========================================================================
     if (req.method === 'POST') {
-      const action = req.query.action;
-      let body = req.body || {};
-      if (typeof body === 'string') {
-        try { body = JSON.parse(body); } catch (e) {}
-      }
-      const { userId, roomId } = body;
-
-      // 1. Upload Dokumen Identitas (Mendukung simpan satuan otomatis maupun simpan sekaligus)
+      // A. Upload Dokumen Identitas (Auto-Save per foto maupun simpan sekaligus)
       if (action === 'upload-documents') {
-        const { photo_face, photo_ktp, photo_kk, field, imageData } = body;
-        const targetUid = parseInt(userId, 10);
-
-        if (!targetUid || isNaN(targetUid)) {
-          return res.status(400).json({ success: false, message: 'User ID tidak valid' });
+        const { userId, field, imageData, photo_face, photo_ktp, photo_kk } = req.body || {};
+        const uid = parseInt(userId, 10);
+        if (!uid || isNaN(uid)) {
+          return res.status(400).json({ success: false, message: 'ID pengguna tidak valid' });
         }
 
-        let updatedLabel = [];
-
-        // Mode simpan satuan langsung saat foto dipilih (lebih ringan & anti gagal)
         if (field && imageData !== undefined) {
+          const val = String(imageData || '');
           if (field === 'photo_face') {
-            await sql`UPDATE users SET photo_face = ${imageData} WHERE id = ${targetUid}`;
-            updatedLabel.push('Foto Wajah');
+            await sql`UPDATE users SET photo_face = ${val} WHERE id = ${uid}`;
           } else if (field === 'photo_ktp') {
-            await sql`UPDATE users SET photo_ktp = ${imageData} WHERE id = ${targetUid}`;
-            updatedLabel.push('Foto e-KTP');
+            await sql`UPDATE users SET photo_ktp = ${val} WHERE id = ${uid}`;
           } else if (field === 'photo_kk') {
-            await sql`UPDATE users SET photo_kk = ${imageData} WHERE id = ${targetUid}`;
-            updatedLabel.push('Foto Kartu Keluarga');
+            await sql`UPDATE users SET photo_kk = ${val} WHERE id = ${uid}`;
+          } else {
+            return res.status(400).json({ success: false, message: 'Jenis dokumen tidak dikenali' });
           }
+
+          return res.status(200).json({ success: true, message: 'Dokumen berhasil disimpan' });
         }
 
-        // Mode simpan batch (semua dokumen yang tersedia)
-        if (photo_face && typeof photo_face === 'string' && photo_face.startsWith('data:image')) {
-          await sql`UPDATE users SET photo_face = ${photo_face} WHERE id = ${targetUid}`;
-          if (!updatedLabel.includes('Foto Wajah')) updatedLabel.push('Foto Wajah');
-        }
-        if (photo_ktp && typeof photo_ktp === 'string' && photo_ktp.startsWith('data:image')) {
-          await sql`UPDATE users SET photo_ktp = ${photo_ktp} WHERE id = ${targetUid}`;
-          if (!updatedLabel.includes('Foto e-KTP')) updatedLabel.push('Foto e-KTP');
-        }
-        if (photo_kk && typeof photo_kk === 'string' && photo_kk.startsWith('data:image')) {
-          await sql`UPDATE users SET photo_kk = ${photo_kk} WHERE id = ${targetUid}`;
-          if (!updatedLabel.includes('Foto Kartu Keluarga')) updatedLabel.push('Foto Kartu Keluarga');
-        }
-
-        if (updatedLabel.length === 0) {
-          return res.status(400).json({ success: false, message: 'Tidak ada file foto baru yang dipilih untuk disimpan.' });
-        }
-
-        // Verifikasi ulang status tersimpan di database Neon
-        const verifyRes = await sql`
-          SELECT 
-            (LENGTH(COALESCE(photo_face, '')) > 10) AS has_face,
-            (LENGTH(COALESCE(photo_ktp, '')) > 10) AS has_ktp,
-            (LENGTH(COALESCE(photo_kk, '')) > 10) AS has_kk
-          FROM users
-          WHERE id = ${targetUid}
-        `;
-
+        // Simpan sekaligus jika semua dikirim
         await sql`
-          INSERT INTO logs (user_id, action) 
-          VALUES (${targetUid}, ${'Berhasil menyimpan dokumen identitas: ' + updatedLabel.join(', ')})
+          UPDATE users 
+          SET 
+            photo_face = COALESCE(${photo_face !== undefined ? String(photo_face) : null}, photo_face),
+            photo_ktp = COALESCE(${photo_ktp !== undefined ? String(photo_ktp) : null}, photo_ktp),
+            photo_kk = COALESCE(${photo_kk !== undefined ? String(photo_kk) : null}, photo_kk)
+          WHERE id = ${uid}
         `;
 
-        return res.status(200).json({ 
-          success: true, 
-          message: `${updatedLabel.join(', ')} berhasil disimpan permanen!`,
-          status: verifyRes.rows[0] || {}
-        });
+        return res.status(200).json({ success: true, message: 'Seluruh dokumen identitas berhasil disimpan' });
       }
 
-      // 2. Persetujuan Undang-Undang & Peraturan Kos oleh Penghuni
+      // B. Persetujuan Undang-Undang & Peraturan Kos oleh Penghuni
       if (action === 'agree-rules') {
-        const targetUid = parseInt(userId, 10);
-        if (!targetUid || isNaN(targetUid)) {
-          return res.status(400).json({ success: false, message: 'User ID tidak valid' });
+        const { userId } = req.body || {};
+        const uid = parseInt(userId, 10);
+        if (!uid || isNaN(uid)) {
+          return res.status(400).json({ success: false, message: 'ID pengguna tidak valid' });
         }
-        const updateRules = await sql`
-          UPDATE users 
-          SET agreed_rules = true, agreed_rules_at = NOW() 
-          WHERE id = ${targetUid}
+
+        const updated = await sql`
+          UPDATE users
+          SET agreed_rules = true, agreed_rules_at = NOW()
+          WHERE id = ${uid}
           RETURNING id, agreed_rules, agreed_rules_at
         `;
-        await sql`INSERT INTO logs (user_id, action) VALUES (${targetUid}, 'Menyetujui Undang-Undang & Peraturan Tata Tertib Kos')`;
-        return res.status(200).json({ 
-          success: true, 
-          message: 'Terima kasih! Anda telah menyetujui Peraturan & Undang-Undang Kos.',
+
+        if (updated.rows.length === 0) {
+          return res.status(404).json({ success: false, message: 'Akun pengguna tidak ditemukan' });
+        }
+
+        await sql`
+          INSERT INTO logs (user_id, action)
+          VALUES (${uid}, 'Penghuni telah membaca dan menyetujui Peraturan & Undang-Undang Kos')
+        `;
+
+        return res.status(200).json({
+          success: true,
           agreed_rules: true,
-          agreed_rules_at: updateRules.rows[0]?.agreed_rules_at || new Date().toISOString()
+          agreed_rules_at: updated.rows[0].agreed_rules_at,
+          message: 'Persetujuan Peraturan Kos berhasil disimpan'
         });
       }
 
-      // 3. Aksi Admin Membuat Pengguna Baru Secara Manual
+      // C. Pilih Kamar oleh Penghuni
+      if (action === 'choose-room') {
+        const { userId, roomId } = req.body || {};
+        const uid = parseInt(userId, 10);
+        const rid = parseInt(roomId, 10);
+
+        const roomRes = await sql`SELECT * FROM rooms WHERE id = ${rid}`;
+        if (roomRes.rows.length === 0) {
+          return res.status(200).json({ success: false, message: 'Kamar tidak ditemukan' });
+        }
+        const room = roomRes.rows[0];
+        if (room.status === 'occupied' && room.resident_id && room.resident_id !== uid) {
+          return res.status(200).json({ success: false, message: 'Maaf, kamar ini sudah ditempati' });
+        }
+
+        await sql`UPDATE rooms SET status = 'occupied', resident_id = ${uid} WHERE id = ${rid}`;
+        await sql`UPDATE users SET room_id = ${rid} WHERE id = ${uid}`;
+
+        // Buat tagihan pertama otomatis
+        const refId = `ADIBKOS-${uid}-${Math.floor(Date.now() / 1000)}`;
+        const nowWIB = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
+        const months = [
+          'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+          'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+        ];
+        const monthLabel = `${months[nowWIB.getMonth()]} ${nowWIB.getFullYear()}`;
+
+        const existingPending = await sql`
+          SELECT id FROM bills WHERE user_id = ${uid} AND status = 'pending' LIMIT 1
+        `;
+
+        if (existingPending.rows.length === 0) {
+          await sql`
+            INSERT INTO bills (user_id, nominal, month, due_date, ref_id, payment_method, status)
+            VALUES (
+              ${uid},
+              ${room.price || 500000},
+              ${monthLabel},
+              ((NOW() AT TIME ZONE 'Asia/Jakarta')::date + INTERVAL '1 month')::date,
+              ${refId},
+              'QRIS',
+              'pending'
+            )
+          `;
+        }
+
+        await sql`
+          INSERT INTO logs (user_id, action)
+          VALUES (${uid}, ${'Memesan Kamar ' + room.number + ' (Menunggu Pembayaran)'})
+        `;
+
+        return res.status(200).json({ success: true, message: 'Kamar berhasil dipilih' });
+      }
+
+      // D. Tambah Akun Penghuni Baru oleh Admin
       if (action === 'admin-create') {
-        const { name, username, password, address, email, phone, room_id } = req.body;
+        const { name, username, password, phone, email, address, room_id } = req.body || {};
         if (!name || !username) {
-          return res.status(400).json({ success: false, message: 'Nama dan username wajib diisi' });
+          return res.status(200).json({ success: false, message: 'Nama dan username wajib diisi' });
         }
 
         const existing = await sql`SELECT id FROM users WHERE username = ${username}`;
         if (existing.rows.length > 0) {
-          return res.status(400).json({ success: false, message: 'Username sudah digunakan oleh pengguna lain' });
+          return res.status(200).json({ success: false, message: 'Username sudah digunakan' });
         }
 
-        const pwd = password && password.trim() !== '' ? password : 'user123';
-        const targetRoomId = room_id ? parseInt(room_id, 10) : null;
+        const finalPwd = password && String(password).trim() !== '' ? String(password).trim() : 'user123';
+        const rid = room_id ? parseInt(room_id, 10) : null;
 
-        const insertUser = await sql`
-          INSERT INTO users (role, name, username, password, address, email, phone, room_id, is_fingerprint_active)
-          VALUES ('resident', ${name}, ${username}, ${pwd}, ${address || ''}, ${email || ''}, ${phone || ''}, ${targetRoomId}, ${targetRoomId ? true : false})
+        const inserted = await sql`
+          INSERT INTO users (role, name, username, password, phone, email, address, room_id)
+          VALUES ('resident', ${name}, ${username}, ${finalPwd}, ${phone || ''}, ${email || ''}, ${address || ''}, ${rid})
           RETURNING id
         `;
 
-        const newUserId = insertUser.rows[0]?.id;
-
-        if (targetRoomId && newUserId) {
-          await sql`UPDATE rooms SET status = 'occupied', resident_id = ${newUserId} WHERE id = ${targetRoomId}`;
-          await sql`INSERT INTO logs (user_id, action) VALUES (${newUserId}, ${'Admin mendaftarkan akun dan menetapkan kamar #' + targetRoomId})`;
-        } else if (newUserId) {
-          await sql`INSERT INTO logs (user_id, action) VALUES (${newUserId}, 'Admin mendaftarkan akun penghuni baru')`;
+        const newUid = inserted.rows[0].id;
+        if (rid) {
+          await sql`UPDATE rooms SET status = 'occupied', resident_id = ${newUid} WHERE id = ${rid}`;
         }
 
-        return res.status(200).json({ success: true, message: 'Pengguna baru berhasil ditambahkan' });
+        return res.status(200).json({ success: true, message: 'Akun penghuni berhasil dibuat' });
       }
 
-      // 4. Penghuni Memilih Kamar
-      if (action === 'choose-room') {
-        const roomRes = await sql`SELECT price, number FROM rooms WHERE id = ${roomId}`;
-        if (roomRes.rows.length === 0) {
-          return res.status(404).json({ success: false, message: 'Kamar tidak ditemukan' });
-        }
-        const room = roomRes.rows[0];
-
-        await sql`UPDATE users SET room_id = ${roomId} WHERE id = ${userId}`;
-        await sql`UPDATE rooms SET status = 'occupied', resident_id = ${userId} WHERE id = ${roomId}`;
-
-        const refId = `ADIBKOS-${userId}-${Math.floor(Date.now() / 1000)}`;
-        const monthLabel = getIndoMonthYearWIB();
-
-        await sql`
-          INSERT INTO bills (user_id, nominal, month, due_date, ref_id, payment_method, status)
-          VALUES (
-            ${userId}, 
-            ${room.price}, 
-            ${monthLabel}, 
-            (NOW() AT TIME ZONE 'Asia/Jakarta')::date, 
-            ${refId}, 
-            'QRIS', 
-            'pending'
-          )
-        `;
-
-        await sql`INSERT INTO logs (user_id, action) VALUES (${userId}, ${'Memesan Kamar ' + room.number + ' (Menunggu Pembayaran)'})`;
-        return res.status(200).json({ success: true, message: 'Kamar berhasil dipilih' });
-      }
-
-      // 5. Mulai Rekam Sidik Jari di Alat
+      // E. Mulai Mode Rekam Sidik Jari (Remote Enroll)
       if (action === 'start-enroll') {
-        const userRes = await sql`SELECT room_id FROM users WHERE id = ${userId}`;
-        const roomIdVal = userRes.rows[0]?.room_id;
-        if (!roomIdVal) {
-          return res.status(400).json({ success: false, message: 'Pilih kamar terlebih dahulu' });
+        const { userId } = req.body || {};
+        const uid = parseInt(userId, 10);
+        const uRes = await sql`SELECT room_id FROM users WHERE id = ${uid}`;
+        if (uRes.rows.length === 0 || !uRes.rows[0].room_id) {
+          return res.status(200).json({ success: false, message: 'Anda belum memiliki kamar' });
         }
+        const rid = uRes.rows[0].room_id;
 
+        await sql`UPDATE users SET fingerprint_id = NULL WHERE id = ${uid}`;
         await sql`
           UPDATE rooms 
-          SET enroll_user_id = ${userId}, enroll_expires_at = NOW() + INTERVAL '2 minutes' 
-          WHERE id = ${roomIdVal}
+          SET enroll_user_id = ${uid}, enroll_expires_at = NOW() + INTERVAL '2 minutes' 
+          WHERE id = ${rid}
         `;
-        return res.status(200).json({ success: true, message: 'Mode rekam sidik jari diaktifkan' });
+
+        return res.status(200).json({ success: true, message: 'Mode rekam sidik jari aktif' });
       }
 
-      // 6. Batalkan Rekam Sidik Jari
+      // F. Batalkan Mode Rekam Sidik Jari
       if (action === 'cancel-enroll') {
+        const { userId } = req.body || {};
+        const uid = parseInt(userId, 10);
         await sql`
           UPDATE rooms 
           SET enroll_user_id = NULL, enroll_expires_at = NULL 
-          WHERE enroll_user_id = ${userId}
+          WHERE enroll_user_id = ${uid}
         `;
         return res.status(200).json({ success: true, message: 'Perekaman dibatalkan' });
       }
     }
 
+    // =========================================================================
+    // 3. PUT: EDIT DATA USER / KONTROL AKSES PINTU & SIDIK JARI
+    // =========================================================================
     if (req.method === 'PUT') {
-      const { userId, fingerprint_id, is_fingerprint_active, room_id, name, username, phone, email, address, password } = req.body;
+      const {
+        userId,
+        name,
+        username,
+        phone,
+        email,
+        address,
+        room_id,
+        password,
+        fingerprint_id,
+        is_fingerprint_active
+      } = req.body || {};
 
-      // Update Profil Pengguna Lengkap oleh Admin
-      if (name || username || phone !== undefined || email !== undefined || address !== undefined || room_id !== undefined || password) {
-        if (password && password.trim() !== '') {
-          await sql`
-            UPDATE users 
-            SET name = COALESCE(${name}, name),
-                username = COALESCE(${username}, username),
-                phone = COALESCE(${phone}, phone),
-                email = COALESCE(${email}, email),
-                address = COALESCE(${address}, address),
-                password = ${password},
-                room_id = ${room_id !== undefined ? (room_id ? parseInt(room_id, 10) : null) : null}
-            WHERE id = ${userId}
-          `;
-        } else {
-          await sql`
-            UPDATE users 
-            SET name = COALESCE(${name}, name),
-                username = COALESCE(${username}, username),
-                phone = COALESCE(${phone}, phone),
-                email = COALESCE(${email}, email),
-                address = COALESCE(${address}, address),
-                room_id = ${room_id !== undefined ? (room_id ? parseInt(room_id, 10) : null) : null}
-            WHERE id = ${userId}
-          `;
-        }
-
-        // Sinkronisasi status kamar jika kamar dipindahkan atau dilepas
-        if (room_id !== undefined) {
-          const targetRoom = room_id ? parseInt(room_id, 10) : null;
-          await sql`UPDATE rooms SET status = 'available', resident_id = NULL WHERE resident_id = ${userId} AND id != ${targetRoom || 0}`;
-          if (targetRoom) {
-            await sql`UPDATE rooms SET status = 'occupied', resident_id = ${userId} WHERE id = ${targetRoom}`;
-          }
-        }
-
-        return res.status(200).json({ success: true, message: 'Data pengguna berhasil diperbarui' });
+      const uid = parseInt(userId, 10);
+      if (!uid || isNaN(uid)) {
+        return res.status(400).json({ success: false, message: 'ID pengguna tidak valid' });
       }
 
-      if (fingerprint_id !== undefined && is_fingerprint_active !== undefined) {
+      // Update khusus status sidik jari / akses pintu
+      if (name === undefined && username === undefined && room_id === undefined) {
+        if (is_fingerprint_active !== undefined && fingerprint_id !== undefined) {
+          await sql`
+            UPDATE users 
+            SET fingerprint_id = ${fingerprint_id}, is_fingerprint_active = ${Boolean(is_fingerprint_active)} 
+            WHERE id = ${uid}
+          `;
+        } else if (fingerprint_id !== undefined) {
+          await sql`UPDATE users SET fingerprint_id = ${fingerprint_id} WHERE id = ${uid}`;
+        } else if (is_fingerprint_active !== undefined) {
+          await sql`UPDATE users SET is_fingerprint_active = ${Boolean(is_fingerprint_active)} WHERE id = ${uid}`;
+        }
+        return res.status(200).json({ success: true, message: 'Status akses berhasil diperbarui' });
+      }
+
+      // Update profil lengkap user oleh admin
+      const oldUserRes = await sql`SELECT room_id FROM users WHERE id = ${uid}`;
+      const oldRoomId = oldUserRes.rows[0]?.room_id || null;
+      const newRoomId = room_id ? parseInt(room_id, 10) : null;
+
+      if (password && String(password).trim() !== '') {
         await sql`
           UPDATE users 
-          SET fingerprint_id = ${fingerprint_id}, is_fingerprint_active = ${is_fingerprint_active} 
-          WHERE id = ${userId}
+          SET 
+            name = ${name},
+            username = ${username},
+            phone = ${phone || ''},
+            email = ${email || ''},
+            address = ${address || ''},
+            room_id = ${newRoomId},
+            password = ${String(password).trim()}
+          WHERE id = ${uid}
         `;
-        return res.status(200).json({ success: true, message: 'Sidik jari berhasil diperbarui' });
+      } else {
+        await sql`
+          UPDATE users 
+          SET 
+            name = ${name},
+            username = ${username},
+            phone = ${phone || ''},
+            email = ${email || ''},
+            address = ${address || ''},
+            room_id = ${newRoomId}
+          WHERE id = ${uid}
+        `;
       }
 
-      if (fingerprint_id === null) {
-        await sql`UPDATE users SET fingerprint_id = NULL WHERE id = ${userId}`;
-        return res.status(200).json({ success: true, message: 'Sidik jari berhasil dihapus' });
+      if (oldRoomId && oldRoomId !== newRoomId) {
+        await sql`UPDATE rooms SET status = 'available', resident_id = NULL WHERE id = ${oldRoomId}`;
+      }
+      if (newRoomId) {
+        await sql`UPDATE rooms SET status = 'occupied', resident_id = ${uid} WHERE id = ${newRoomId}`;
       }
 
-      if (room_id !== undefined) {
-        await sql`UPDATE users SET room_id = ${room_id} WHERE id = ${userId}`;
-        return res.status(200).json({ success: true, message: 'Kamar user berhasil diubah' });
-      }
+      return res.status(200).json({ success: true, message: 'Data akun berhasil diperbarui' });
     }
 
+    // =========================================================================
+    // 4. DELETE: HAPUS AKUN PENGGUNA & KOSONGKAN KAMARNYA
+    // =========================================================================
     if (req.method === 'DELETE') {
-      const { id } = req.query;
-      if (!id) return res.status(400).json({ success: false, message: 'User ID wajib disertakan' });
+      const uid = parseInt(req.query.id, 10);
+      if (!uid || isNaN(uid)) {
+        return res.status(400).json({ success: false, message: 'ID pengguna tidak valid' });
+      }
 
-      await sql`UPDATE rooms SET status = 'available', resident_id = NULL WHERE resident_id = ${id} OR id IN (SELECT room_id FROM users WHERE id = ${id})`;
-      await sql`DELETE FROM bills WHERE user_id = ${id}`;
-      await sql`DELETE FROM users WHERE id = ${id}`;
+      await sql`UPDATE rooms SET status = 'available', resident_id = NULL WHERE resident_id = ${uid}`;
+      await sql`DELETE FROM users WHERE id = ${uid}`;
 
-      return res.status(200).json({ success: true, message: 'Pengguna berhasil dihapus permanen' });
+      return res.status(200).json({ success: true, message: 'Akun pengguna berhasil dihapus' });
     }
 
     return res.status(405).json({ message: 'Method tidak diizinkan' });
   } catch (error) {
+    console.error('API Users Error:', error);
     return res.status(500).json({ success: false, message: error?.message || 'Database error' });
   }
 }
