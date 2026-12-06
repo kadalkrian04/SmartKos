@@ -18,10 +18,10 @@ function formatIndoFullDate(dateVal) {
   return `${day} ${INDO_MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 }
 
-// Membersihkan kredensial TokoPay dari spasi/enter tersembunyi & mengecek urutan kolom
+// Membersihkan kredensial TokoPay dari spasi, enter, atau tanda kutip yang tidak sengaja tersalin
 function sanitizeTokoPayCredentials(rawMerchant, rawSecret) {
-  let merchant = String(rawMerchant || '').replace(/\s+/g, '').trim();
-  let secret = String(rawSecret || '').replace(/\s+/g, '').trim();
+  let merchant = String(rawMerchant || '').replace(/[\s'"]+/g, '').trim();
+  let secret = String(rawSecret || '').replace(/[\s'"]+/g, '').trim();
 
   // Jika admin tidak sengaja menukar kolom Merchant ID (awalan M...) dan Secret Key
   if (!merchant.toUpperCase().startsWith('M') && secret.toUpperCase().startsWith('M')) {
@@ -33,85 +33,125 @@ function sanitizeTokoPayCredentials(rawMerchant, rawSecret) {
   return { merchant, secret };
 }
 
-// Helper universal memanggil API TokoPay (mencoba GET v1/order & fallback POST v1/order dengan MD5 signature)
+function safeParseJson(data) {
+  if (!data) return {};
+  if (typeof data === 'object') return data;
+  if (typeof data === 'string') {
+    try {
+      return JSON.parse(data);
+    } catch (e) {
+      return { raw_text: data };
+    }
+  }
+  return {};
+}
+
+// Memanggil API Order TokoPay (Jalur utama Simple Order GET + Cadangan Advance Order POST valid)
 async function createTokoPayOrder({ merchant, secret, refId, nominal, metode }) {
   const cleanMerchant = encodeURIComponent(merchant);
   const cleanSecret = encodeURIComponent(secret);
   const cleanRef = encodeURIComponent(refId);
+  const cleanNominal = Math.round(Number(nominal));
+  const cleanMetode = encodeURIComponent(metode);
 
-  // Percobaan 1: Endpoint GET Standar TokoPay
-  const getUrl = `https://api.tokopay.id/v1/order?merchant=${cleanMerchant}&secret=${cleanSecret}&ref_id=${cleanRef}&nominal=${nominal}&metode=${metode}`;
+  // 1. Jalur Utama: Simple Order GET resmi TokoPay
+  const getUrl = `https://api.tokopay.id/v1/order?merchant=${cleanMerchant}&secret=${cleanSecret}&ref_id=${cleanRef}&nominal=${cleanNominal}&metode=${cleanMetode}`;
+
+  let firstErrorMsg = '';
 
   try {
     const resGet = await axios.get(getUrl, {
-      timeout: 12000,
+      timeout: 15000,
       validateStatus: () => true,
       headers: {
-        'Accept': 'application/json',
-        'User-Agent': 'SmartKos-System/2.0'
+        'Accept': 'application/json'
       }
     });
 
-    if (resGet.data && resGet.data.data && (resGet.data.data.qr_link || resGet.data.data.qr_string || resGet.data.data.pay_url)) {
-      return { ok: true, payload: resGet.data };
+    const parsedGet = safeParseJson(resGet.data);
+
+    if (
+      parsedGet &&
+      parsedGet.data &&
+      (parsedGet.data.qr_link || parsedGet.data.qr_string || parsedGet.data.pay_url)
+    ) {
+      return { ok: true, payload: parsedGet };
     }
 
-    // Jika error bukan Unauthorized (misal nominal kurang atau channel maintenance), langsung kembalikan pesan aslinya
-    const firstMsg = resGet.data?.error_msg || resGet.data?.message || '';
-    if (firstMsg && !firstMsg.toLowerCase().includes('unauthorized') && !firstMsg.toLowerCase().includes('signature')) {
-      return { ok: false, errorMsg: firstMsg, raw: resGet.data };
-    }
+    firstErrorMsg = parsedGet?.error_msg || parsedGet?.message || '';
   } catch (err) {
-    // Lanjut ke percobaan POST signature jika GET timeout/network error
+    firstErrorMsg = err?.message || 'Koneksi GET ke TokoPay terputus';
   }
 
-  // Percobaan 2: Endpoint POST Advance TokoPay dengan MD5 Signature (merchant:secret:ref_id)
+  // 2. Jalur Cadangan: Advance Order POST dengan struktur JSON lengkap (expired_ts & items wajib ada agar tidak "JSON not valid")
   try {
     const signature = crypto
       .createHash('md5')
       .update(`${merchant}:${secret}:${refId}`)
       .digest('hex');
 
-    const resPost = await axios.post(
-      'https://api.tokopay.id/v1/order',
-      {
-        merchant_id: merchant,
-        kode_channel: metode,
-        reff_id: refId,
-        amount: Number(nominal),
-        customer_name: 'Penghuni SmartKos',
-        customer_email: 'penghuni@smartkos.id',
-        customer_phone: '081234567890',
-        redirect_url: 'https://smart-kos-two.vercel.app',
-        signature
-      },
-      {
-        timeout: 12000,
-        validateStatus: () => true,
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-          'User-Agent': 'SmartKos-System/2.0'
-        }
-      }
-    );
+    const expiredTs = Math.floor(Date.now() / 1000) + 86400; // Berlaku 24 jam
 
-    if (resPost.data && resPost.data.data && (resPost.data.data.qr_link || resPost.data.data.qr_string || resPost.data.data.pay_url)) {
-      return { ok: true, payload: resPost.data };
+    const postBody = {
+      merchant_id: merchant,
+      kode_channel: metode,
+      reff_id: refId,
+      amount: cleanNominal,
+      customer_name: 'Penghuni SmartKos',
+      customer_email: 'penghuni@smartkos.id',
+      customer_phone: '081234567890',
+      redirect_url: 'https://smart-kos-two.vercel.app',
+      expired_ts: expiredTs,
+      signature: signature,
+      items: [
+        {
+          product_code: 'SEWAKOS',
+          name: 'Pembayaran Sewa Kamar SmartKos',
+          price: cleanNominal,
+          product_url: 'https://smart-kos-two.vercel.app',
+          image_url: 'https://smart-kos-two.vercel.app/favicon.svg'
+        }
+      ]
+    };
+
+    const resPost = await axios.post('https://api.tokopay.id/v1/order', postBody, {
+      timeout: 15000,
+      validateStatus: () => true,
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json'
+      }
+    });
+
+    const parsedPost = safeParseJson(resPost.data);
+
+    if (
+      parsedPost &&
+      parsedPost.data &&
+      (parsedPost.data.qr_link || parsedPost.data.qr_string || parsedPost.data.pay_url)
+    ) {
+      return { ok: true, payload: parsedPost };
     }
 
-    const postMsg = resPost.data?.error_msg || resPost.data?.message || 'Unauthorized';
-    return { ok: false, errorMsg: postMsg, raw: resPost.data };
+    const postErrorMsg = parsedPost?.error_msg || parsedPost?.message || '';
+    const finalMsg =
+      postErrorMsg && !postErrorMsg.toLowerCase().includes('json not valid')
+        ? postErrorMsg
+        : firstErrorMsg || postErrorMsg || 'Gagal membuat transaksi TokoPay';
+
+    return { ok: false, errorMsg: finalMsg, raw: parsedPost };
   } catch (errPost) {
-    return { ok: false, errorMsg: errPost.message || 'Gagal menghubungi server TokoPay' };
+    return {
+      ok: false,
+      errorMsg: firstErrorMsg || errPost?.message || 'Gagal menghubungi server TokoPay'
+    };
   }
 }
 
 export default async function handler(req, res) {
-  const action = req.query.action || (
-    req.url.includes('callback') ? 'callback' : 
-    req.url.includes('qris') ? 'qris' : 'test'
-  );
+  const action =
+    req.query.action ||
+    (req.url.includes('callback') ? 'callback' : req.url.includes('qris') ? 'qris' : 'test');
 
   // =========================================================================
   // 1. CALLBACK / WEBHOOK OTOMATIS DARI TOKOPAY
@@ -120,21 +160,28 @@ export default async function handler(req, res) {
     try {
       let payload = req.method === 'POST' ? req.body : req.query;
       if (typeof payload === 'string') {
-        try { payload = JSON.parse(payload); } catch (e) {}
+        try {
+          payload = JSON.parse(payload);
+        } catch (e) {}
       }
       const payloadString = JSON.stringify(payload || {});
 
       // Deteksi channel / e-wallet yang digunakan penghuni
-      let rawMethod = 
-        payload.issuer || 
-        payload.brand || 
-        payload.channel || 
-        payload.source || 
-        payload.payment_method || 
-        payload.metode || 
-        payload.pay_name || 
-        payload.bank || 
-        (payload.data && (payload.data.issuer || payload.data.brand || payload.data.channel || payload.data.payment_method || payload.data.source)) || 
+      let rawMethod =
+        payload.issuer ||
+        payload.brand ||
+        payload.channel ||
+        payload.source ||
+        payload.payment_method ||
+        payload.metode ||
+        payload.pay_name ||
+        payload.bank ||
+        (payload.data &&
+          (payload.data.issuer ||
+            payload.data.brand ||
+            payload.data.channel ||
+            payload.data.payment_method ||
+            payload.data.source)) ||
         '';
 
       const methodUpper = (rawMethod + ' ' + payloadString).toUpperCase();
@@ -146,7 +193,11 @@ export default async function handler(req, res) {
         detectedMethod = 'QRIS GoPay';
       } else if (methodUpper.includes('BCA')) {
         detectedMethod = 'QRIS BCA';
-      } else if (methodUpper.includes('SHOPEE') || methodUpper.includes('SPAY') || methodUpper.includes('AIRPAY')) {
+      } else if (
+        methodUpper.includes('SHOPEE') ||
+        methodUpper.includes('SPAY') ||
+        methodUpper.includes('AIRPAY')
+      ) {
         detectedMethod = 'QRIS ShopeePay';
       } else if (methodUpper.includes('OVO')) {
         detectedMethod = 'QRIS OVO';
@@ -162,7 +213,11 @@ export default async function handler(req, res) {
         detectedMethod = 'QRIS SeaBank';
       } else if (methodUpper.includes('LINKAJA') || methodUpper.includes('LINK AJA')) {
         detectedMethod = 'QRIS LinkAja';
-      } else if (rawMethod && rawMethod.toString().trim() !== '' && rawMethod.toString().toUpperCase() !== 'QRIS') {
+      } else if (
+        rawMethod &&
+        rawMethod.toString().trim() !== '' &&
+        rawMethod.toString().toUpperCase() !== 'QRIS'
+      ) {
         const clean = rawMethod.toString().trim();
         detectedMethod = clean.toUpperCase().startsWith('QRIS') ? clean : `QRIS ${clean}`;
       }
@@ -214,7 +269,10 @@ export default async function handler(req, res) {
                 active_until = ${nextDueDate}
             WHERE id = ${userId}
           `;
-          await sql`INSERT INTO logs (user_id, action) VALUES (${userId}, ${'Pembayaran Lunas via ' + detectedMethod + ': ' + ref_id})`;
+          await sql`
+            INSERT INTO logs (user_id, action) 
+            VALUES (${userId}, ${'Pembayaran Lunas via ' + detectedMethod + ': ' + ref_id})
+          `;
 
           // Ambil data penghuni & kamar untuk pembuatan tagihan bulan depan
           const userQuery = await sql`
@@ -302,7 +360,10 @@ Salam hangat,
                 })
               });
 
-              await sql`INSERT INTO logs (user_id, action) VALUES (${userId}, ${'Struk WA Otomatis Terkirim ke ' + tenant.phone})`;
+              await sql`
+                INSERT INTO logs (user_id, action) 
+                VALUES (${userId}, ${'Struk WA Otomatis Terkirim ke ' + tenant.phone})
+              `;
 
               // 2. Jadwalkan pengiriman tagihan bulan depan dalam 3 menit (180 detik)
               if (nextBillData) {
@@ -358,13 +419,15 @@ Salam hangat,
       }
       return res.status(200).json({ success: true, message: 'Laporan Diterima' });
     } catch (e) {
-      try { await sql`INSERT INTO logs (user_id, action) VALUES (0, ${'WEBHOOK ERROR: ' + e.message})`; } catch (err) {}
+      try {
+        await sql`INSERT INTO logs (user_id, action) VALUES (0, ${'WEBHOOK ERROR: ' + e.message})`;
+      } catch (err) {}
       return res.status(500).json({ success: false, message: e.message });
     }
   }
 
   // =========================================================================
-  // 2. GENERATE QRIS TOKOPAY (ANTI-UNAUTHORIZED + DUAL METHOD + FALLBACK)
+  // 2. GENERATE QRIS TOKOPAY
   // =========================================================================
   if (action === 'qris') {
     if (req.method !== 'POST') return res.status(405).send('Method Not Allowed');
@@ -380,15 +443,18 @@ Salam hangat,
       const { merchant, secret } = sanitizeTokoPayCredentials(rawMerchant, rawSecret);
 
       if (!merchant || !secret) {
-        return res.status(200).json({ 
-          success: false, 
-          message: 'Merchant ID atau Secret Key TokoPay belum diisi oleh Admin di menu Pengaturan.' 
+        return res.status(200).json({
+          success: false,
+          message: 'Merchant ID atau Secret Key TokoPay belum diisi oleh Admin di menu Pengaturan.'
         });
       }
 
       const nominalBulat = Math.round(Number(nominal));
       if (isNaN(nominalBulat) || nominalBulat < 1000) {
-        return res.status(200).json({ success: false, message: 'Minimal pembayaran QRIS TokoPay adalah Rp 1.000' });
+        return res.status(200).json({
+          success: false,
+          message: 'Minimal pembayaran QRIS TokoPay adalah Rp 1.000'
+        });
       }
 
       const parts = (refId || '').split('-');
@@ -421,23 +487,25 @@ Salam hangat,
 
       if (orderRes.ok && orderRes.payload?.data) {
         const tpData = orderRes.payload.data;
-        const qrImageUrl = tpData.qr_link 
-          ? tpData.qr_link 
+        const qrImageUrl = tpData.qr_link
+          ? tpData.qr_link
           : tpData.qr_string
             ? `https://api.qrserver.com/v1/create-qr-code/?size=350x350&data=${encodeURIComponent(tpData.qr_string)}`
             : null;
 
-        return res.status(200).json({ 
-          success: true, 
-          qr_url: qrImageUrl, 
+        return res.status(200).json({
+          success: true,
+          qr_url: qrImageUrl,
           pay_url: tpData.pay_url || null,
-          new_ref_id: freshRefId 
+          new_ref_id: freshRefId
         });
       } else {
         const errDetail = orderRes.errorMsg || 'Unauthorized';
-        const isUnauth = errDetail.toLowerCase().includes('unauthorized') || errDetail.toLowerCase().includes('signature');
+        const isUnauth =
+          errDetail.toLowerCase().includes('unauthorized') ||
+          errDetail.toLowerCase().includes('signature');
         const friendlyMsg = isUnauth
-          ? 'TokoPay: Unauthorized — Pastikan IP Whitelist di dashboard TokoPay KOSONG, dan periksa ulang Merchant ID & Secret Key di menu Pengaturan.'
+          ? `TokoPay: Unauthorized (Merchant: ${merchant.slice(0, 5)}***) — Pastikan IP Whitelist di dashboard TokoPay KOSONG, dan salin ulang Secret Key terbaru di Pengaturan.`
           : `TokoPay: ${errDetail}`;
 
         await sql`INSERT INTO logs (user_id, action) VALUES (${userId}, ${friendlyMsg})`;
@@ -464,7 +532,10 @@ Salam hangat,
       const { merchant, secret } = sanitizeTokoPayCredentials(rawMerchant, rawSecret);
 
       if (!merchant || !secret) {
-        return res.status(200).json({ success: false, message: 'Merchant ID atau Secret Key TokoPay masih kosong!' });
+        return res.status(200).json({
+          success: false,
+          message: 'Merchant ID atau Secret Key TokoPay masih kosong!'
+        });
       }
 
       const refId = 'ADIBKOS-TEST-' + Math.floor(Date.now() / 1000);
@@ -491,12 +562,17 @@ Salam hangat,
       }
 
       if (testRes.ok) {
-        return res.status(200).json({ success: true, message: 'Sukses! API TokoPay terhubung dan QRIS berhasil digenerate.' });
+        return res.status(200).json({
+          success: true,
+          message: `Sukses! API TokoPay (${merchant}) terhubung dan QRIS berhasil digenerate.`
+        });
       } else {
         const reason = testRes.errorMsg || 'Unauthorized';
-        const isUnauth = reason.toLowerCase().includes('unauthorized') || reason.toLowerCase().includes('signature');
+        const isUnauth =
+          reason.toLowerCase().includes('unauthorized') ||
+          reason.toLowerCase().includes('signature');
         const msg = isUnauth
-          ? 'TokoPay: Unauthorized! Buka dashboard TokoPay -> Pengaturan -> KOSONGKAN kolom IP Whitelist, lalu salin ulang Secret Key (tanpa klik Renew) dan simpan di menu Pengaturan SmartKos.'
+          ? `TokoPay: Unauthorized (Merchant terbaca: ${merchant.slice(0, 5)}***). Pastikan IP Whitelist di dashboard TokoPay KOSONG & simpan ulang Secret Key.`
           : `Koneksi TokoPay Gagal: ${reason}`;
         return res.status(200).json({ success: false, message: msg });
       }
